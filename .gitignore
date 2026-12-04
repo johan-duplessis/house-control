@@ -46,3 +46,6 @@ widgets/.build/
 # Claude Code worktrees, and translation work files before they are merged
 .claude/worktrees/
 tools/l10n/work/
+
+# Home Assistant add-on, run outside Home Assistant
+house_control/data/

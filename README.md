@@ -52,6 +52,19 @@ Both apps are a small native Swift shell (AppKit on the Mac, SwiftUI on the iPho
 [Three.js](https://threejs.org) web UI, and share their device clients and sync as a Swift package.
 No frameworks, no Electron, no server, no account of its own.
 
+## Home Assistant add-on
+
+This fork also runs as a Home Assistant add-on, so the 3D panel and its editor work in the Home Assistant
+sidebar, on an iPhone (Companion app or Safari) and on Windows, with no Mac:
+
+1. In Home Assistant: **Settings → Add-ons → Add-on Store → ⋮ → Repositories**, add
+   `https://github.com/johan-duplessis/house-control` and close the dialog.
+2. Find **House Control** in the store, press **Install**, then **Start**, and turn on **Show in sidebar**.
+3. Open **House** in the sidebar. Details: [house_control/DOCS.md](house_control/DOCS.md).
+
+The web UI talks to the add-on's small server (`house_control/server.mjs`) instead of the native shell
+(`web/src/host/`). After changing the UI, run `./scripts/build-addon.sh` and bump the add-on's version.
+
 ## Download
 
 1. Get `HouseControl-<version>.dmg` from [Releases](https://github.com/0xProbabillity/house-control/releases).

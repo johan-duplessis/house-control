@@ -1,0 +1,35 @@
+# House Control
+
+Your home as a live 3D model in the Home Assistant sidebar, on your phone and on any computer.
+Lights, plugs (`switch.*`), air conditioners (`climate.*`) and temperature sensors come from this
+Home Assistant: the add-on talks to it through the Supervisor, so there is no token to create.
+
+## First steps
+
+1. Open **House** in the sidebar. It starts with a single room.
+2. Open the menu (top right) → **Edit home…**. Draw your rooms, or press **Import…** to load a
+   floor plan file (the format is in `docs/floor-plan.md` of the repository).
+3. Select a lamp or an AC on the plan and pick its entity under **Real device**. Anything not
+   linked stays simulated.
+4. Press **Save & apply**. The plan is kept in the add-on's own storage and included in backups.
+
+## On the iPhone
+
+Open Home Assistant in the Companion app and tap **House** in the sidebar: the iPhone gets the
+touch layout. In Safari, open it the same way and use **Share → Add to Home Screen**.
+
+## What it can do
+
+| Home Assistant | In House Control |
+| --- | --- |
+| `light.*` | A lamp: on/off, brightness, white temperature and colour as its colour modes allow |
+| `switch.*` | A lamp on a plug: on/off |
+| `climate.*` | An air conditioner: power, target, modes, fan speeds, swing, `eco` and `sleep` presets |
+| `sensor.*` with `device_class: temperature` | A thermometer for an AC's room |
+
+Changes made elsewhere (a wall switch, an automation) show up within a second.
+
+## Security
+
+The add-on is only reachable through Home Assistant's Ingress, so only people signed in to Home
+Assistant can use it, and it can only call the light, switch and climate services listed above.
