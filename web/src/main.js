@@ -6,7 +6,7 @@ import { createAgent } from './agent/tools.js';
 import { h, openMenu } from './ui/dom.js';
 import { phoneLayout, sameLayout } from './ui/layout.js';
 import { icon } from './ui/icons.js';
-import { isNative, isPhone, isPad, post, incoming, haptic } from './bridge.js';
+import { isNative, isWeb, isPhone, isPad, post, incoming, haptic } from './bridge.js';
 import { publishWidgets, runWidgetAction } from './widgets.js';
 import { t } from './i18n.js';
 
@@ -18,7 +18,8 @@ const DEMO_PLANS = [
 const STAGE_INSETS = [62, 50]; // header above, panel overlap below
 
 const app = document.getElementById('app');
-if (isNative) document.documentElement.classList.add('native');
+if (isNative && !isWeb) document.documentElement.classList.add('native');
+if (isWeb) document.documentElement.classList.add('web');
 if (isPhone) document.documentElement.classList.add('ios');
 if (isPad) document.documentElement.classList.add('ipad');
 
@@ -232,7 +233,10 @@ async function boot() {
         action: () => post('selectPlan', { plan: 'custom' }),
       });
     }
-    if (isNative) {
+    if (isWeb) {
+      items.push('-',
+        { label: t('Edit home…'), action: () => post('openEditor') });
+    } else if (isNative) {
       items.push('-',
         { label: t('Edit home…'), action: () => post('openEditor') },
         { label: t('AI access…'), action: () => post('openAgent') },
@@ -251,7 +255,7 @@ async function boot() {
   }
 
   // ⌘, opens the Mac's Settings window, as in every Mac app (the panel has no menu bar of its own).
-  if (isNative && !isPhone) {
+  if (isNative && !isWeb && !isPhone) {
     window.addEventListener('keydown', (ev) => {
       if (ev.metaKey && ev.key === ',') { ev.preventDefault(); post('openSettings'); }
     });
@@ -264,7 +268,7 @@ async function boot() {
   if (!isNative) show();
   post('ready', { summary: store.summary() });
   post('timers', { timers: store.timers() });
-  if (isNative) publishWidgets(config, store);
+  if (isNative && !isWeb) publishWidgets(config, store);
   window.__house = { store, world, panel, config }; // handy in the dev console
 }
 

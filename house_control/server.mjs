@@ -1,0 +1,241 @@
+// House Control's web server: serves the 3D panel, keeps the floor plan, and forwards a small,
+// fixed set of requests to Home Assistant. No dependencies beyond Node 22.
+//
+// As a Home Assistant add-on it is reached through Ingress only, and talks to Home Assistant
+// through the Supervisor with the add-on's own token: nothing to configure.
+// Anywhere else (Docker on a PC, `node server.mjs`): set HA_URL and HA_TOKEN (a long-lived
+// access token), and keep the port on your own network: whoever reaches it controls the devices.
+import http from 'node:http';
+import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
+import { join, extname, normalize, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const supervised = Boolean(process.env.SUPERVISOR_TOKEN);
+const HA_URL = supervised ? 'http://supervisor/core' : String(process.env.HA_URL || '').replace(/\/+$/, '');
+const HA_TOKEN = supervised ? process.env.SUPERVISOR_TOKEN : process.env.HA_TOKEN || '';
+const PORT = Number(process.env.PORT) || 8099;
+const HOST = process.env.HOST || '0.0.0.0';
+const WWW = process.env.WWW_DIR || join(here, 'www');
+const DATA = process.env.DATA_DIR || (supervised ? '/data' : join(here, 'data'));
+const PLAN = join(DATA, 'plan.json');
+
+// The only services the panel calls, so the page cannot be used to run anything else.
+const SERVICES = {
+  light: ['turn_on', 'turn_off'],
+  switch: ['turn_on', 'turn_off'],
+  climate: ['set_hvac_mode', 'set_temperature', 'set_fan_mode', 'set_swing_mode', 'set_preset_mode'],
+};
+// Home Assistant's Ingress proxy is the only client of an add-on; anywhere else, anyone on the network.
+const INGRESS_PEER = '172.30.32.2';
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.woff2': 'font/woff2', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
+};
+
+const log = (...args) => console.log(new Date().toISOString(), ...args);
+
+/* ---------- Home Assistant ---------- */
+
+async function ha(path, { method = 'GET', body, raw = false } = {}) {
+  if (!HA_URL || !HA_TOKEN) throw Object.assign(new Error('Set HA_URL and HA_TOKEN, or run this as a Home Assistant add-on.'), { status: 503 });
+  let res;
+  try {
+    res = await fetch(`${HA_URL}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${HA_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (e) {
+    throw Object.assign(new Error(`Home Assistant did not answer: ${e.message}`), { status: 502 });
+  }
+  const text = await res.text();
+  if (res.status === 401 || res.status === 403) throw Object.assign(new Error('Home Assistant refused the token.'), { status: 502 });
+  if (!res.ok) throw Object.assign(new Error(`Home Assistant answered ${res.status} ${text.slice(0, 200)}`), { status: 502 });
+  if (raw) return text;
+  return text ? JSON.parse(text) : null;
+}
+
+let about = null;
+async function info() {
+  if (!HA_URL || !HA_TOKEN) return { homeassistant: { connected: false } };
+  try {
+    about ||= await ha('/api/config');
+    return { homeassistant: { connected: true, url: supervised ? 'Home Assistant (this server)' : HA_URL, name: about.location_name || 'Home Assistant', version: about.version || '' } };
+  } catch (e) {
+    return { homeassistant: { connected: false, error: e.message } };
+  }
+}
+
+/** Area of every entity, in one template request (the REST API has no area endpoint). */
+async function areas() {
+  const template = "{% for e in states %}{{ e.entity_id }}\t{{ area_name(e.entity_id) or '' }}\n{% endfor %}";
+  const text = await ha('/api/template', { method: 'POST', body: { template }, raw: true });
+  const out = {};
+  for (const line of text.split('\n')) {
+    const [id, area] = line.split('\t');
+    if (id && area && area !== 'None') out[id] = area;
+  }
+  return out;
+}
+
+/* ---------- live updates: one socket to Home Assistant, relayed to every open page ---------- */
+
+const listeners = new Set();
+let socket = null;
+let pending = new Set();
+let flush = 0;
+
+function relay(entity) {
+  pending.add(entity);
+  if (flush) return;
+  flush = setTimeout(() => {
+    const data = `data: ${JSON.stringify([...pending])}\n\n`;
+    pending = new Set();
+    flush = 0;
+    for (const res of listeners) res.write(data);
+  }, 150);
+}
+
+function connectSocket() {
+  if (!HA_URL || !HA_TOKEN || socket || typeof WebSocket === 'undefined') return;
+  const url = `${HA_URL.replace(/^http/, 'ws')}${supervised ? '/websocket' : '/api/websocket'}`;
+  const ws = new WebSocket(url);
+  socket = ws;
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: HA_TOKEN }));
+    else if (msg.type === 'auth_ok') ws.send(JSON.stringify({ id: 1, type: 'subscribe_events', event_type: 'state_changed' }));
+    else if (msg.type === 'auth_invalid') { log('Home Assistant refused the token on the websocket'); ws.close(); }
+    else if (msg.type === 'event') {
+      const id = msg.event?.data?.entity_id;
+      if (id && /^(light|switch|climate|sensor)\./.test(id)) relay(id);
+    }
+  };
+  const retry = () => {
+    if (socket !== ws) return;
+    socket = null;
+    setTimeout(() => { if (listeners.size) connectSocket(); }, 15000);
+  };
+  ws.onclose = retry;
+  ws.onerror = () => ws.close();
+}
+
+/* ---------- the floor plan ---------- */
+
+async function loadPlan() {
+  try { return JSON.parse(await readFile(PLAN, 'utf8')); } catch { return null; }
+}
+
+async function savePlan(plan) {
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.rooms)) throw Object.assign(new Error('Not a floor plan'), { status: 400 });
+  await mkdir(DATA, { recursive: true });
+  const tmp = `${PLAN}.tmp`;
+  await writeFile(tmp, JSON.stringify(plan, null, 2));
+  await rename(tmp, PLAN);
+}
+
+/* ---------- HTTP ---------- */
+
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  res.end(data);
+}
+
+async function body(req, limit = 4 * 1024 * 1024) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Too large'), { status: 413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'); } catch { throw Object.assign(new Error('Not JSON'), { status: 400 }); }
+}
+
+const json = (s) => JSON.stringify(s).replace(/</g, '\\u003c');
+
+async function page(req, res, url) {
+  let html = await readFile(join(WWW, 'index.html'), 'utf8');
+  const demo = url.searchParams.get('plan');
+  const plan = demo ? null : await loadPlan();
+  const boot = {
+    web: true,
+    services: await info(),
+    hasCustomPlan: Boolean(plan) || !demo,
+    ...(demo ? {} : { plan: 'custom', config: plan || { version: 1, name: 'My home', rooms: [{ id: 'room', name: 'Room', rect: [0, 0, 4, 3.5], floor: 'oak' }], openings: [], furniture: [], lights: [], acs: [], scenes: [] } }),
+  };
+  // A phone gets the iPhone app's touch layout.
+  const script = `<script>window.__HOUSE_BOOT__=${json(boot)};`
+    + `if(/iPhone|iPod|Android.+Mobile/.test(navigator.userAgent)&&!new URLSearchParams(location.search).get('platform'))window.__HOUSE_BOOT__.platform='ios';</script>`;
+  html = html.replace('<head>', `<head>\n    ${script}`);
+  send(res, 200, html, 'text/html; charset=utf-8');
+}
+
+async function file(res, path) {
+  const safe = normalize(path).replace(/^(\.\.[/\\])+/, '');
+  const full = join(WWW, safe);
+  if (!full.startsWith(WWW)) return send(res, 404, { error: 'Not found' });
+  try {
+    const s = await stat(full);
+    if (!s.isFile()) throw new Error('not a file');
+    const data = await readFile(full);
+    res.writeHead(200, {
+      'content-type': TYPES[extname(full)] || 'application/octet-stream',
+      'cache-control': safe.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    });
+    res.end(data);
+  } catch {
+    send(res, 404, { error: 'Not found' });
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (supervised && req.socket.remoteAddress?.replace(/^::ffff:/, '') !== INGRESS_PEER) return send(res, 403, { error: 'Open House Control from the Home Assistant sidebar.' });
+    const url = new URL(req.url, 'http://local');
+    const path = url.pathname;
+
+    if (path === '/' || path === '/index.html') return await page(req, res, url);
+    if (path === '/api/plan' && req.method === 'GET') return send(res, 200, (await loadPlan()) || {});
+    if (path === '/api/plan' && req.method === 'PUT') { await savePlan(await body(req)); log('Plan saved'); return send(res, 200, { ok: true }); }
+    if (path === '/api/info') return send(res, 200, await info());
+    if (path === '/api/ha/states') return send(res, 200, await ha('/api/states'));
+    if (path === '/api/ha/areas') return send(res, 200, await areas());
+    const call = path.match(/^\/api\/ha\/services\/([a-z_]+)\/([a-z_]+)$/);
+    if (call && req.method === 'POST') {
+      const [, domain, service] = call;
+      const data = await body(req, 64 * 1024);
+      const entity = data?.entity_id;
+      if (!SERVICES[domain]?.includes(service) || typeof entity !== 'string' || !entity.startsWith(`${domain}.`)) {
+        return send(res, 403, { error: `${domain}.${service} is not something House Control does` });
+      }
+      await ha(`/api/services/${domain}/${service}`, { method: 'POST', body: data });
+      log(`${entity} ${domain}.${service}`, JSON.stringify(Object.fromEntries(Object.entries(data).filter(([k]) => k !== 'entity_id'))));
+      return send(res, 200, { ok: true });
+    }
+    if (path === '/api/events') {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+      res.write(': hello\n\n');
+      listeners.add(res);
+      connectSocket();
+      const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+      req.on('close', () => { clearInterval(ping); listeners.delete(res); });
+      return;
+    }
+    if (path.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
+    return await file(res, decodeURIComponent(path.slice(1)));
+  } catch (e) {
+    log('Error:', req.method, req.url, e.message);
+    if (!res.headersSent) send(res, e.status || 500, { error: e.message });
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  log(`House Control on port ${PORT}${supervised ? ' (Home Assistant add-on, through Ingress)' : HA_URL ? ` → ${HA_URL}` : ' (no Home Assistant configured)'}`);
+});

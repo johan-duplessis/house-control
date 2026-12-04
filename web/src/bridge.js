@@ -1,13 +1,21 @@
 // Thin bridge to the native shell (the macOS menu bar app or the iPhone app). In a plain
 // browser every call is a no-op, so the same bundle runs under `vite dev` too.
 
-const handler = window.webkit?.messageHandlers?.house;
+import { createWebHost } from './host/web.js';
+
+const native = window.webkit?.messageHandlers?.house;
+// Served by the Home Assistant add-on (or its standalone server): a host in the page stands in
+// for the native shell, speaking the same messages, so the rest of the UI does not change.
+const web = !native && window.__HOUSE_BOOT__?.web ? createWebHost() : null;
+const handler = native || web;
 
 export const isNative = Boolean(handler);
+/** True in the web build served next to Home Assistant (no Mac or iPhone app around it). */
+export const isWeb = Boolean(web);
 
 // 'ios' inside the iPhone app (or with ?platform=ios in a browser, to work on that layout).
 export const platform = window.__HOUSE_BOOT__?.platform
-  || new URLSearchParams(location.search).get('platform') || (handler ? 'macos' : 'web');
+  || new URLSearchParams(location.search).get('platform') || (native ? 'macos' : 'web');
 export const isPhone = platform === 'ios';
 // 'pad' on an iPad (or ?idiom=pad in a browser): the same touch layout, given more room.
 export const isPad = isPhone && (window.__HOUSE_BOOT__?.device || new URLSearchParams(location.search).get('idiom')) === 'pad';
