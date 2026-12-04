@@ -38,11 +38,17 @@ touch layout. In Safari, open it the same way and use **Share → Add to Home Sc
 | `switch.*` | A lamp on a plug: on/off |
 | `climate.*` | An air conditioner: power, target, modes, fan speeds, swing, `eco` and `sleep` presets |
 | `climate.*` that can only heat | A radiator: power, target in half degrees, Comfort and Eco temperatures, valve position and open-window state from its device's sensors |
-| `sensor.*` with `device_class: temperature` | A thermometer for an AC's room |
+| `sensor.*` with `device_class: temperature` | A thermometer for an AC's room, or a sensor of its own |
+| `binary_sensor.*` (door, window, opening, motion, occupancy, presence) | A sensor that lights up while open or while it sees someone |
+| `vacuum.*` | A robot vacuum: its state and battery; start it and send it home |
+| `media_player.*` | A TV or a speaker: what it is playing; switch it on and off |
+| `sensor.*` of a washer, dryer, dishwasher or 3D printer | An appliance: running, paused, done, or its progress |
+| `sensor.*` in W or kWh | An energy meter: its reading |
+| `sun.sun`, `weather.*` | How light the 3D view is (Editor → Home → **Daylight**) |
 
 Changes made elsewhere (a wall switch, an automation) show up within a second.
 
 ## Security
 
 The add-on is only reachable through Home Assistant's Ingress, so only people signed in to Home
-Assistant can use it, and it can only call the light, switch and climate services listed above.
+Assistant can use it, and it can only call the light, switch, climate, vacuum (start, pause, return to base, locate) and media player (on, off) services listed above.

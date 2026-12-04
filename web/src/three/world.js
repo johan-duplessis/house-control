@@ -9,6 +9,7 @@ import { buildFurniture } from './furniture.js';
 import { LightUnit } from './lights.js';
 import { ACUnit } from './ac.js';
 import { RadiatorUnit } from './radiator.js';
+import { SensorUnit } from './sensor.js';
 
 export const STAGE_BG = '#0a0e1a';
 
@@ -108,15 +109,22 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     acs.set(cfg.id, unit);
     floors.get(cfg.level).group.add(unit.group);
   }
+  const sensors = new Map();
+  for (const cfg of config.sensors || []) {
+    const unit = new SensorUnit(cfg);
+    sensors.set(cfg.id, unit);
+    floors.get(cfg.level).group.add(unit.group);
+  }
   let hitTargets = [];
 
   // The floors above the one on show are lifted off; the ones under it stay, unlit, as its base.
   function showLevel() {
     for (const [id, { group }] of floors) group.visible = levelById.get(id).elevation <= level.elevation;
-    for (const unit of [...lights.values(), ...acs.values()]) unit.group.visible = unit.cfg.level === level.id;
+    for (const unit of [...lights.values(), ...acs.values(), ...sensors.values()]) unit.group.visible = unit.cfg.level === level.id;
     hitTargets = [
       ...[...lights.values()].filter((u) => u.group.visible).map((u) => u.hit),
       ...[...acs.values()].filter((u) => u.group.visible).map((u) => u.hit),
+      ...[...sensors.values()].filter((u) => u.group.visible).map((u) => u.hit),
       ...floors.get(level.id).house.floors,
     ];
     assignShadows();
@@ -136,8 +144,10 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     moon.position.set(center.x + x * c + z * s, level.elevation + 10, center.z + z * c - x * s);
   }
 
-  // Night-time ambience: enough to read the model with every lamp off.
-  scene.add(new THREE.HemisphereLight(0x8ea6ff, 0x0b0e17, 0.42));
+  // Night-time ambience: enough to read the model with every lamp off. By day (setDaylight) the
+  // same two lights become sky and sun, so a home without smart lamps is not left in the dark.
+  const sky = new THREE.HemisphereLight(0x8ea6ff, 0x0b0e17, 0.42);
+  scene.add(sky);
   const moon = new THREE.DirectionalLight(0xa9c0ff, 0.6);
   moon.castShadow = true;
   moon.shadow.mapSize.set(2048, 2048);
@@ -300,12 +310,33 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
 
   /* ---------- state sync ---------- */
 
+  // 0 is night, 1 full day: blends the ambience, the sun or moon, the backdrop and the exposure.
+  const NIGHT = { sky: new THREE.Color(0x8ea6ff), ground: new THREE.Color(0x0b0e17), skyI: 0.42, sun: new THREE.Color(0xa9c0ff), sunI: 0.6, bg: new THREE.Color(background), exposure: 1.05 };
+  const DAY = { sky: new THREE.Color(0xfff4e6), ground: new THREE.Color(0x4a4238), skyI: 1.35, sun: new THREE.Color(0xfff0d6), sunI: 1.9, bg: new THREE.Color('#33445c'), exposure: 1.12 };
+  let daylight = -1;
+  function setDaylight(d) {
+    d = clamp(Number(d) || 0, 0, 1);
+    if (Math.abs(d - daylight) < 0.005) return;
+    daylight = d;
+    sky.color.copy(NIGHT.sky).lerp(DAY.sky, d);
+    sky.groundColor.copy(NIGHT.ground).lerp(DAY.ground, d);
+    sky.intensity = NIGHT.skyI + (DAY.skyI - NIGHT.skyI) * d;
+    moon.color.copy(NIGHT.sun).lerp(DAY.sun, d);
+    moon.intensity = NIGHT.sunI + (DAY.sunI - NIGHT.sunI) * d;
+    scene.background.copy(NIGHT.bg).lerp(DAY.bg, d);
+    renderer.toneMappingExposure = NIGHT.exposure + (DAY.exposure - NIGHT.exposure) * d;
+    // Lamps glow less against daylight, as they do in a real room.
+    bloom.strength = 0.34 - 0.14 * d;
+    wake();
+  }
+
   function syncAll(opts = {}) {
     let i = 0;
     for (const [id, unit] of lights) {
       unit.apply(store.state.lights[id], { ...opts, delay: opts.stagger ? 0.25 + i++ * 0.06 : 0 });
     }
     for (const [id, unit] of acs) unit.apply(store.state.acs[id], opts);
+    for (const [id, unit] of sensors) unit.apply(store.sensors[id], opts);
     wake();
   }
 
@@ -313,6 +344,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     if (change.type === 'tick') return;
     if (change.type === 'light') lights.get(change.id).apply(store.state.lights[change.id]);
     else if (change.type === 'ac') acs.get(change.id).apply(store.state.acs[change.id]);
+    else if (change.type === 'sensor') sensors.get(change.id)?.apply(store.sensors[change.id]);
+    else if (change.type === 'daylight') setDaylight(store.daylight());
     else syncAll();
     wake();
   });
@@ -336,7 +369,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
   }
 
   function unitOf(t) {
-    return t?.kind === 'light' ? lights.get(t.id) : t?.kind === 'ac' ? acs.get(t.id) : null;
+    return t?.kind === 'light' ? lights.get(t.id) : t?.kind === 'ac' ? acs.get(t.id) : t?.kind === 'sensor' ? sensors.get(t.id) : null;
   }
 
   function screenAnchor(t) {
@@ -527,6 +560,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     active = updateWalls(dt) || active;
     for (const unit of lights.values()) active = unit.update(dt) || active;
     for (const unit of acs.values()) active = unit.update(dt) || active;
+    for (const unit of sensors.values()) active = unit.update(dt) || active;
     for (const animate of animators) active = animate(dt) || active;
     if (shadowFrames > 0 || (!active && (wallsMoved || Math.abs(rig.az - shadowAz) > 1))) {
       if (shadowFrames > 0 || wallsMoved) for (const shadow of lampShadows) shadow.needsUpdate = true;
@@ -565,6 +599,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
   const world = {
     lights,
     acs,
+    sensors,
+    setDaylight,
 
     setInsets(top, bottom) { topInset = top; bottomInset = bottom; resize(); },
     resize,
@@ -662,6 +698,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
         updateWalls(0.05);
         for (const unit of lights.values()) unit.update(0.05);
         for (const unit of acs.values()) unit.update(0.05);
+        for (const unit of sensors.values()) unit.update(0.05);
       }
       for (const shadow of lampShadows) shadow.needsUpdate = true;
       renderer.shadowMap.needsUpdate = true;
@@ -675,10 +712,11 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
   // The floor a room, a lamp or an AC is on.
   function levelOf(t) {
     if (t.kind === 'room') return config.rooms.find((r) => r.id === t.id)?.level;
-    return (t.kind === 'ac' ? acs : lights).get(t.id)?.cfg.level;
+    return (t.kind === 'ac' ? acs : t.kind === 'sensor' ? sensors : lights).get(t.id)?.cfg.level;
   }
 
   syncAll({ instant: true });
+  setDaylight(store.daylight?.() ?? 0);
   resize();
   updateRig(0, true);
   return world;

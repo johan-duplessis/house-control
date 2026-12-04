@@ -4,7 +4,7 @@
 import { h } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { isNative, call } from '../bridge.js';
-import { SERVICES, linkOf } from '../config.js';
+import { SERVICES, linkOf, SENSOR_HEIGHT } from '../config.js';
 import { t, tn, lang, locale } from '../i18n.js';
 
 const ORDER = ['smartlife', 'homeassistant', 'hue', 'homebridge', 'homekit'];
@@ -15,7 +15,11 @@ const LOOK = {
   homebridge: { icon: 'homebridge', tint: '#8f6bff', blurb: t('Every accessory its plugins bring: Govee, Xiaomi, Nest, Sonoff…') },
   homekit: { icon: 'home', tint: '#ffb340', blurb: t('HomeKit and Matter accessories, through your iPhone') },
 };
-const KIND_TITLES = { light: t('Lights and plugs'), ac: t('Air conditioners'), sensor: t('Temperature sensors') };
+const KIND_TITLES = { light: t('Lights and plugs'), ac: t('Air conditioners'), sensor: t('Temperature sensors'), thing: t('Sensors and other devices') };
+export const SENSOR_KIND_LABEL = {
+  door: t('door sensor'), window: t('window sensor'), motion: t('motion sensor'), temperature: t('thermometer'),
+  vacuum: t('robot vacuum'), media: t('TV or speaker'), appliance: t('appliance'), printer: t('3D printer'), meter: t('energy meter'), generic: t('sensor'),
+};
 // What a lamp can do, as the note after linking one names it.
 const CAPABILITY_LABEL = { brightness: t('brightness'), temp: t('white temperature'), color: t('colour') };
 
@@ -115,7 +119,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
     if (!state.devices) return null;
     if (!list.length) return h('p.note', t('Connected, but no lamps, air conditioners or temperature sensors were found.'));
     const used = usedBy();
-    const groups = ['light', 'ac', 'sensor'].map((kind) => [kind, list.filter((d) => d.kind === kind)]).filter(([, l]) => l.length);
+    const groups = ['light', 'ac', 'sensor', 'thing'].map((kind) => [kind, list.filter((d) => d.kind === kind)]).filter(([, l]) => l.length);
     return h('div.devices-list', groups.map(([kind, items]) => [
       h('h3', `${KIND_TITLES[kind]} · ${items.length}`),
       items.map((d) => h('div.device',
@@ -388,12 +392,12 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
     return d.online ? name : t('{device} (offline)', { device: name });
   }
 
-  function picker(kind, current, include = () => true) {
+  function picker(kind, current, include = () => true, kinds = [kind]) {
     const select = h('select');
     select.append(h('option', { value: '' }, kind === 'sensor' ? t('None — estimated') : t('Not linked — simulated')));
     let found = false;
     for (const id of offered()) {
-      const list = devicesOf(id).filter((d) => d.kind === kind && include(d));
+      const list = devicesOf(id).filter((d) => kinds.includes(d.kind) && include(d));
       if (!list.length) continue;
       select.append(h('optgroup', { label: SERVICES[id].name }, list.map((d) => {
         const value = `${d.service}|${d.id}`;
@@ -488,10 +492,50 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
       h('p.note', t('A temperature sensor in the same room. Without one, the AC’s own reading is used, or the temperature is estimated.')));
   }
 
+  /** A sensor's "Real device": anything to watch (a thermometer too). Linking one matches its kind. */
+  function thingSection(item, { snapshot, changed }) {
+    const link = linkOf(item);
+    const current = link ? `${link.service}|${link.id}` : '';
+    if (!anyConnected()) {
+      return section(t('Real device'),
+        h('p.note', t('Not linked. Connect Home Assistant to show what the real one reports.')),
+        h('button.btn.wide', { onclick: () => onOpen(null) }, icon('link', 14), t('Open Connections')));
+    }
+    if (!state.devices && !state.loading) setTimeout(() => load({ quiet: true }), 0);
+    const select = picker('thing', current, (d) => d.service !== 'smartlife', ['thing', 'sensor']);
+    select.options[0].textContent = t('Not linked');
+    select.addEventListener('change', () => {
+      snapshot();
+      delete item.link;
+      const device = find(select.value);
+      let note = null;
+      if (select.value) {
+        const [service, id] = select.value.split('|');
+        item.link = { service, id };
+        const type = device?.sensorType || (device?.kind === 'sensor' ? 'temperature' : null);
+        if (type && type !== item.type) {
+          item.type = type;
+          item.y = SENSOR_HEIGHT[type];
+          note = t('Matched: {kind}', { kind: SENSOR_KIND_LABEL[type] || type });
+        }
+        if (device && (!item.name || item.name === item.id)) item.name = device.name;
+      }
+      changed(note);
+    });
+    const device = find(current);
+    const info = device ? [SERVICES[device.service].name, device.detail, device.room].filter(Boolean).join(' · ')
+      : current && state.devices ? t('This device was not found in its platform right now.')
+        : state.loading ? t('Loading your devices…') : '';
+    const offline = device && !device.online;
+    return section(t('Real device'),
+      h('label.field', h('span', t('Device')), select),
+      info ? h(`p.note${offline ? '.bad' : ''}`, offline ? `${info} · ${t('offline')}` : info) : null);
+  }
+
   /** "id → plan item name" for every device the plan links, to mark them in the lists. */
   function usedMap(doc) {
     const out = new Map();
-    for (const d of [...doc.lights, ...doc.acs]) {
+    for (const d of [...doc.lights, ...doc.acs, ...(doc.sensors || [])]) {
       const l = linkOf(d);
       if (l) out.set(`${l.service}|${l.id}`, d.name || d.id);
       if (d.sensor?.id) out.set(`${d.sensor.service}|${d.sensor.id}`, t('{name} · room', { name: d.name || d.id }));
@@ -501,7 +545,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
   }
 
   return {
-    state, load, refreshInfo, sidebarRow, overview, detail, tile, deviceSection, sensorSection, usedMap,
+    state, load, refreshInfo, sidebarRow, overview, detail, tile, deviceSection, sensorSection, thingSection, usedMap,
     connected, stopPairing,
     title: (id) => SERVICES[id]?.name,
     blurb: (id) => LOOK[id]?.blurb,

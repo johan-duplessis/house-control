@@ -9,6 +9,13 @@ export class ConfigError extends Error {}
 
 export const LIGHT_KINDS = LIGHT_TYPES;
 
+// What a sensor is, which decides how it looks and how its reading is put into words.
+export const SENSOR_TYPES = ['door', 'window', 'motion', 'temperature', 'vacuum', 'media', 'appliance', 'printer', 'meter', 'generic'];
+// How high each kind usually sits, metres: a contact at the top of its door, a vacuum on the floor.
+export const SENSOR_HEIGHT = {
+  door: 1.95, window: 1.6, motion: 2.2, temperature: 1.5, vacuum: 0, media: 1.1, appliance: 0, printer: 0.75, meter: 1.6, generic: 1.4,
+};
+
 // A lamp or an AC is real when it is linked to a device of a connected platform:
 // `link: { service, id }` (Home Assistant, Philips Hue, Homebridge, Apple Home) or, for Smart Life,
 // `tuya: { deviceId }`. An AC's `sensor: { service, id }` is a thermometer for its room.
@@ -189,6 +196,17 @@ export function normalize(raw) {
     return { ...a, name: a.name || a.id, y: a.y ?? 2.2, min: a.min ?? 16, max: a.max ?? 30, step: 1, level: roomLevel.get(a.room) };
   });
 
+  // Sensors and other things to watch rather than switch: a door contact, a motion sensor, a
+  // thermometer, a robot vacuum, a TV, a washing machine, a 3D printer, the electricity meter.
+  // Each stands at `pos` in its room, `y` metres up (a default per type), linked like a lamp.
+  const sensors = (raw.sensors || []).map((s) => {
+    unique(s.id, t('A sensor is missing an "id"'));
+    need(roomIds.has(s.room), t('Sensor "{id}" refers to unknown room "{room}"', { id: s.id, room: s.room }));
+    need(isPoint(s.pos), t('Sensor "{id}" needs "pos": [x, z]', { id: s.id }));
+    const type = SENSOR_TYPES.includes(s.type) ? s.type : 'generic';
+    return { ...s, type, name: s.name || s.id, y: s.y ?? SENSOR_HEIGHT[type], rot: s.rot || 0, level: roomLevel.get(s.room) };
+  });
+
   const scenes = (raw.scenes || []).map((s) => {
     need(typeof s.id === 'string' && s.id, t('A scene is missing an "id"'));
     return { id: s.id, name: s.name || s.id, icon: s.icon || 'sun', lights: s.lights || {}, acs: s.acs || {}, toggle: s.toggle === true };
@@ -226,7 +244,11 @@ export function normalize(raw) {
     furniture,
     lights,
     acs,
+    sensors,
     scenes,
+    // How bright the 3D model is without lamps: "sun" follows the sun where the home is (Home
+    // Assistant's sun.sun when there is one), "day" and "night" stay so.
+    daylight: ['sun', 'day', 'night'].includes(raw.daylight) ? raw.daylight : 'sun',
     bounds: all,
   };
 }

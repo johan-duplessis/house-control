@@ -37,6 +37,8 @@ const SERVICES = {
   light: ['turn_on', 'turn_off'],
   switch: ['turn_on', 'turn_off'],
   climate: ['set_hvac_mode', 'set_temperature', 'set_fan_mode', 'set_swing_mode', 'set_preset_mode'],
+  vacuum: ['start', 'pause', 'return_to_base', 'locate'],
+  media_player: ['turn_on', 'turn_off'],
 };
 // Home Assistant's Ingress proxy is the only client of an add-on; anywhere else, anyone on the network.
 const INGRESS_PEER = '172.30.32.2';
@@ -146,7 +148,7 @@ function connectSocket() {
     else if (msg.type === 'auth_invalid') { log('Home Assistant refused the token on the websocket'); ws.close(); }
     else if (msg.type === 'event') {
       const id = msg.event?.data?.entity_id;
-      if (id && /^(light|switch|climate|sensor|binary_sensor)\./.test(id)) relay(id);
+      if (id && /^(light|switch|climate|sensor|binary_sensor|vacuum|media_player|sun)\./.test(id)) relay(id);
     }
   };
   const retry = () => {
