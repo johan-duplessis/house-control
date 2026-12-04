@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- Photo walk (menu → **Photo walk…**, best on a phone): numbered pins in the 3D model show where to
+  stand in each room and which way to point the camera, plus one spot in front of every radiator and
+  AC. Take the photo, and the walk moves on to the next spot. Skip, retake or add more as you go.
+- Photos are scaled down on the phone and kept in the add-on's own storage (`/data/photos`), with the
+  spot's position and direction. They are in Home Assistant backups and nowhere else.
+- Editor → Home: **Download photos** gives one zip with the photos, where each was taken, and the
+  plan, ready for an AI assistant to correct the plan from.
+
 ## 0.2.1
 
 - Fix: the add-on did not see that it runs in Home Assistant (the base image's init hides the

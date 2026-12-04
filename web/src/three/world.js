@@ -507,6 +507,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
 
   /* ---------- loop ---------- */
 
+  const animators = new Set(); // world.addToLevel's callers' own animations
   let raf = 0;
   let last = 0;
   let awake = 0;       // frames still owed after the last change
@@ -526,6 +527,7 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     active = updateWalls(dt) || active;
     for (const unit of lights.values()) active = unit.update(dt) || active;
     for (const unit of acs.values()) active = unit.update(dt) || active;
+    for (const animate of animators) active = animate(dt) || active;
     if (shadowFrames > 0 || (!active && (wallsMoved || Math.abs(rig.az - shadowAz) > 1))) {
       if (shadowFrames > 0 || wallsMoved) for (const shadow of lampShadows) shadow.needsUpdate = true;
       renderer.shadowMap.needsUpdate = true;
@@ -567,6 +569,15 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
     setInsets(top, bottom) { topInset = top; bottomInset = bottom; resize(); },
     resize,
 
+    /** Adds something of the caller's to a floor (shown and hidden with it); `animate(dt)` returns true while it moves. */
+    addToLevel(levelId, object, animate = null) {
+      (floors.get(levelId) || floors.get(level.id)).group.add(object);
+      if (animate) animators.add(animate);
+      wake(3);
+      return () => { object.removeFromParent(); animators.delete(animate); wake(3); };
+    },
+    wake,
+
     get level() { return level.id; },
 
     // Shows another floor of the home (and the ones under it).
@@ -583,15 +594,16 @@ export function createWorld(canvas, config, store, { onHover, onPick, onLevel = 
       onLevel(level.id);
     },
 
-    focus(next) {
+    // `view`: look from this azimuth and elevation instead (the photo walk looks the way a photo is taken).
+    focus(next, view = {}) {
       const on = next && levelOf(next);
       if (on && on !== level.id) world.setLevel(on);
       rig.focus = next;
       rig.zoom = next ? 1 : home.zoom;
       if (next) rig.pan.set(0, 0, 0);
       else rig.pan.copy(home.pan);
-      rig.goal.az = nearestAz(next?.kind === 'ac' ? acView(acs.get(next.id).cfg) : home.az, rig.goal.az);
-      rig.goal.el = next?.kind === 'ac' ? 30 : home.el;
+      rig.goal.az = nearestAz(view.az ?? (next?.kind === 'ac' ? acView(acs.get(next.id).cfg) : home.az), rig.goal.az);
+      rig.goal.el = view.el ?? (next?.kind === 'ac' ? 30 : home.el);
       frameGoal();
       reportView();
       wake();
