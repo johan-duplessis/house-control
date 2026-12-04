@@ -1,5 +1,5 @@
 name: House Control
-version: "0.1.0"
+version: "0.1.1"
 slug: house_control
 description: Your home as a live 3D model, controlling the lights, plugs and air conditioners in Home Assistant.
 url: https://github.com/johan-duplessis/house-control
