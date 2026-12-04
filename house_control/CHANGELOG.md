@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- Fix: the add-on did not see that it runs in Home Assistant (the base image's init hides the
+  Supervisor token from the app). It showed no real devices, and the floor plan was saved inside
+  the image, so an update lost it. The token is now read from the container environment and the
+  plan is kept in `/data`, which survives updates and is in backups. A plan saved with 0.2.0 or
+  earlier is gone: import it again (**Edit home… → Import…**).
+
 ## 0.2.0
 
 - Radiators. A heat-only `climate.*` entity (a radiator valve or a heater) becomes a radiator: a
