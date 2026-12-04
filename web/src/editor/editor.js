@@ -1239,6 +1239,12 @@ export async function bootEditor(root) {
           h('a.btn.wide', { href: './?mode=photos' }, icon('camera', 14), t('Photo walk')),
           h('a.btn.wide', { href: './api/photos.zip', download: 'house-photos.zip' }, icon('download', 14), t('Download photos'))),
         h('p.note', t('Take a photo from each spot the walk shows you, then download them all with the plan in one zip. They stay on this Home Assistant and are in its backups.'))) : null,
+      // The phone layout has no top bar with Import and Export, so they live here.
+      isPhone && isWeb ? section(t('Plan file'),
+        h('div.fields',
+          h('button.btn.wide', { onclick: importPlan }, icon('folder', 14), t('Import…')),
+          h('button.btn.wide', { onclick: exportPlan }, icon('download', 14), t('Export…'))),
+        h('p.note', t('Import replaces the plan on screen with one from a file. Check it, then press Save.'))) : null,
       isPhone ? null : section(t('Shortcuts'),
         h('dl.keys',
           h('dt', t('Scroll · ⌘ scroll or pinch')), h('dd', t('Move around · zoom')),
@@ -1615,7 +1621,7 @@ export async function bootEditor(root) {
   }
 
   async function exportPlan() {
-    if (!isNative) { download(); return; }
+    if (!isNative || isWeb) { download(); return; }
     try {
       const r = await call('exportPlan', { config: doc });
       if (r.ok) toast(t('Plan exported'));
@@ -1638,19 +1644,24 @@ export async function bootEditor(root) {
       checkLevel();
       view = null;
       touch();
-      toast(t('Plan imported — review it and press “Save & apply”'));
+      toast(isPhone ? t('Plan imported — review it and press Save') : t('Plan imported — review it and press “Save & apply”'));
     };
-    if (isNative) {
+    // In a browser, open the file picker right here, inside the tap: phone browsers ignore a picker
+    // opened after a round trip through the host.
+    if (isNative && !isWeb) {
       try {
         const r = await call('importPlan');
         if (r.config) load(r.config);
       } catch (e) { toast(e.message, true); }
       return;
     }
-    const input = h('input', { type: 'file', accept: 'application/json,.json' });
+    // In the page while it is open: some phone browsers ignore a click on a detached file input.
+    const input = h('input', { type: 'file', accept: 'application/json,.json', hidden: true });
     input.addEventListener('change', async () => {
       try { load(JSON.parse(await input.files[0].text())); } catch (e) { toast(t('Could not read the file: {error}', { error: e.message }), true); }
+      input.remove();
     });
+    document.body.append(input);
     input.click();
   }
 

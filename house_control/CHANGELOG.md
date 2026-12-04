@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- On a phone, the editor's **Home** section now has **Import…** and **Export…** for the plan file.
+  Until now they were only in the computer layout.
+
 ## 0.3.0
 
 - Photo walk (menu → **Photo walk…**, best on a phone): numbered pins in the 3D model show where to
