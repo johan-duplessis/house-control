@@ -3,13 +3,13 @@
 // real devices. On a phone the same pieces are laid out for a finger: the plan fills the
 // screen, the inspector is a sheet from the bottom, pinch zooms and drag pans.
 import './editor.css';
-import { normalize, loadRawConfig, LIGHT_KINDS, FLOOR_KINDS, isLinked, levelsOf } from '../config.js';
+import { normalize, loadRawConfig, LIGHT_KINDS, FLOOR_KINDS, isLinked, levelsOf, SENSOR_TYPES, SENSOR_HEIGHT } from '../config.js';
 import { createWorld } from '../three/world.js';
 import { FURNITURE_TYPES, footprint } from '../three/furniture.js';
 import { h, clamp } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { isNative, isWeb, isPhone, platform, call, post, haptic, incoming } from '../bridge.js';
-import { createConnections } from './connections.js';
+import { createConnections, SENSOR_KIND_LABEL } from './connections.js';
 import { t, tc, tn, formatNumber } from '../i18n.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -20,9 +20,9 @@ const sv = (tag, attrs = {}, ...kids) => {
   return el;
 };
 
-const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
-const TITLES = { room: t('Rooms'), light: t('Lights'), ac: t('Air conditioners'), furniture: t('Furniture'), opening: t('Doors & windows'), scene: t('Scenes') };
-const ADD_TITLES = { room: t('Add a room'), light: t('Add a lamp'), ac: t('Add an air conditioner'), furniture: t('Add furniture'), opening: t('Add a door'), scene: t('Add a scene') };
+const KEYS = { room: 'rooms', light: 'lights', ac: 'acs', sensor: 'sensors', furniture: 'furniture', opening: 'openings', scene: 'scenes' };
+const TITLES = { room: t('Rooms'), light: t('Lights'), ac: t('Air conditioners'), sensor: t('Sensors'), furniture: t('Furniture'), opening: t('Doors & windows'), scene: t('Scenes') };
+const ADD_TITLES = { room: t('Add a room'), light: t('Add a lamp'), ac: t('Add an air conditioner'), sensor: t('Add a sensor'), furniture: t('Add furniture'), opening: t('Add a door'), scene: t('Add a scene') };
 const FLOOR_FILL = { oak: '#4a3d2e', walnut: '#3c2f28', tile: '#39424b', stone: '#30353c' };
 const WALLS = ['north', 'east', 'south', 'west'];
 // Names a new floor gets (written into the plan, in the language of the person adding it).
@@ -50,6 +50,8 @@ const ICON_LABEL = {
   sun: tc('icon', 'Sun'), sofa: tc('icon', 'Sofa'), film: tc('icon', 'Film'), moon: tc('icon', 'Moon'), door: tc('icon', 'Door'),
   table: tc('icon', 'Table'), bed: tc('icon', 'Bed'), tv: tc('icon', 'TV'), power: tc('icon', 'Power'), sparkles: tc('icon', 'Sparkles'),
 };
+// The letter a sensor wears on the plan. Not translated: a mark, like L1–L5 on an AC.
+const SENSOR_GLYPH = { door: 'D', window: 'W', motion: 'M', temperature: '°', vacuum: 'V', media: '▶', appliance: 'A', printer: 'P', meter: 'E', generic: 'S' };
 const label = (map, key) => map[key] || key;
 const labelled = (keys, map) => keys.map((k) => [k, label(map, k)]);
 
@@ -87,7 +89,7 @@ export async function bootEditor(root) {
   const links = createConnections({
     rerender: () => {
       renderSidebar();
-      if (['connections', 'service', 'light', 'ac'].includes(sel.kind)) renderInspector();
+      if (['connections', 'service', 'light', 'ac', 'sensor'].includes(sel.kind)) renderInspector();
     },
     toast,
     usedBy: () => links.usedMap(doc),
@@ -200,7 +202,7 @@ export async function bootEditor(root) {
   const levelRooms = (id = level) => doc.rooms.filter((r) => (r.level ?? firstLevel()) === id);
   // The floor an item is on; null for a scene, which is for the whole home.
   function levelOf(kind, item) {
-    if (kind === 'light' || kind === 'ac') return roomLevel(item.room);
+    if (kind === 'light' || kind === 'ac' || kind === 'sensor') return roomLevel(item.room);
     if (kind === 'room' || kind === 'furniture' || kind === 'opening') return item.level ?? firstLevel();
     return null;
   }
@@ -445,6 +447,7 @@ export async function bootEditor(root) {
       ['light', 'bulb', t('Lamp'), () => add('light'), t('Add a lamp')],
       ['outlet', 'plug', t('Outlet'), () => add('light', { outlet: true }), t('Add an outlet')],
       ['ac', 'ac', t('Air conditioner'), () => add('ac'), t('Add an air conditioner')],
+      ['sensor', 'activity', t('Sensor'), () => add('sensor'), t('Add a sensor or another device to watch')],
       ['door', 'opening', t('Door'), () => add('opening', { type: 'door' }), t('Add a door')],
       ['window', 'window', t('Window'), () => add('opening', { type: 'window' }), t('Add a window')],
       ['stairs', 'stairs', t('Stairs'), () => add('furniture', { type: 'stairs' }), t('Add stairs')],
@@ -464,13 +467,14 @@ export async function bootEditor(root) {
   function validate() {
     try {
       valid = normalize(structuredClone(doc));
-      const linked = [...doc.lights, ...doc.acs].filter(isLinked).length;
+      const linked = [...doc.lights, ...doc.acs, ...doc.sensors].filter(isLinked).length;
       status.className = 'status';
       const parts = [
         levelList().length > 1 ? tn(levelList().length, '{n} floor', '{n} floors') : null,
         tn(doc.rooms.length, '{n} room', '{n} rooms'),
         tn(doc.lights.length, '{n} light', '{n} lights'),
         tn(doc.acs.length, '{n} AC', '{n} ACs'),
+        doc.sensors.length ? tn(doc.sensors.length, '{n} sensor', '{n} sensors') : null,
         tn(linked, '{n} linked to real devices', '{n} linked to real devices'),
       ].filter(Boolean);
       status.replaceChildren(h('span.ok', '●'), ` ${parts.join(' · ')}`, dirty ? h('span.dirty', ` · ${t('unsaved changes')}`) : '');
@@ -487,7 +491,11 @@ export async function bootEditor(root) {
     const state = { lights: {}, acs: {} };
     for (const l of cfg.lights) state.lights[l.id] = { on: previewLights, brightness: 0.85, temp: 3200, color: l.color || null };
     for (const a of cfg.acs) state.acs[a.id] = { on: previewLights, mode: 'cool', fan: 'auto', swing: 'swing', sleep: false, target: 23 };
-    return { state, on: () => () => {} };
+    const sensors = {};
+    for (const s of cfg.sensors || []) sensors[s.id] = { online: true, active: previewLights };
+    // The preview is lit as the plan's daylight setting says, by day while it follows the sun.
+    const daylight = () => (cfg.daylight === 'night' ? 0 : 1);
+    return { state, sensors, daylight, on: () => () => {} };
   }
 
   let previewTimer = 0;
@@ -529,6 +537,7 @@ export async function bootEditor(root) {
     if (kind === 'room') return [item.name || item.id, t('{width} × {depth} m', { width: formatNumber(fix(item.rect[2])), depth: formatNumber(fix(item.rect[3])) })];
     if (kind === 'light') return [item.name || item.id, `${roomName(item.room)} · ${item.outlet ? t('Outlet') : label(LIGHT_LABEL, item.type)}`];
     if (kind === 'ac') return [item.name || item.id, `${roomName(item.room)} · ${label(WALL_LABEL, item.wall)}`];
+    if (kind === 'sensor') return [item.name || item.id, `${roomName(item.room)} · ${label(SENSOR_KIND_LABEL, item.type || 'generic')}`];
     if (kind === 'furniture') return [label(FURNITURE_LABEL, item.type), roomName(roomAt(item.pos)?.id) || '—'];
     if (kind === 'opening' && !item.to) return [label(OPENING_LABEL, item.type || 'door'), ''];
     if (kind === 'opening') return [label(OPENING_LABEL, item.type || 'door'), t('{length} m', { length: formatNumber(fix(Math.hypot(item.to[0] - item.from[0], item.to[1] - item.from[1]))) })];
@@ -576,7 +585,7 @@ export async function bootEditor(root) {
   }
 
   function uniqueId(base) {
-    const ids = new Set([...doc.rooms, ...doc.lights, ...doc.acs, ...doc.scenes].map((x) => x.id));
+    const ids = new Set([...doc.rooms, ...doc.lights, ...doc.acs, ...doc.sensors, ...doc.scenes].map((x) => x.id));
     if (!ids.has(base)) return base;
     for (let i = 2; ; i++) if (!ids.has(`${base}${i}`)) return `${base}${i}`;
   }
@@ -608,6 +617,10 @@ export async function bootEditor(root) {
     } else if (kind === 'ac') {
       if (!room) return toast(t('Add a room first'), true);
       list.push({ id: uniqueId(`${room.id}.ac`), name: t('{room} AC', { room: room.name }), room: room.id, wall: 'north', pos: [center[0], room.rect[1]], y: 2.2 });
+    } else if (kind === 'sensor') {
+      if (!room) return toast(t('Add a room first'), true);
+      const kindOf = SENSOR_TYPES.includes(type) ? type : 'temperature';
+      list.push({ id: uniqueId(`${room.id}.sensor`), name: t('New sensor'), room: room.id, type: kindOf, pos: freeSpot(room, center), y: SENSOR_HEIGHT[kindOf], rot: 0 });
     } else if (kind === 'furniture') {
       list.push(stamp(type === 'stairs' ? { type, pos: center, rot: 0, width: 1, depth: 2.8 } : { type: type || 'sofa', pos: center, rot: 0 }));
     } else if (kind === 'opening') {
@@ -643,7 +656,7 @@ export async function bootEditor(root) {
       copy.id = uniqueId(item.id);
       copy.name = `${item.name || item.id} 2`;
       copy.rect[0] = fix(item.rect[0] + item.rect[2]);
-    } else if (kind === 'light' || kind === 'ac') {
+    } else if (kind === 'light' || kind === 'ac' || kind === 'sensor') {
       copy.id = uniqueId(item.id);
       for (const key of ['tuya', 'link', 'sensor']) delete copy[key];
       if (kind === 'ac') {
@@ -671,7 +684,7 @@ export async function bootEditor(root) {
   // Turns furniture or a lamp a quarter (or, with `step`, a little).
   function rotate(step = 90) {
     const item = sel.index != null ? doc[KEYS[sel.kind]]?.[sel.index] : null;
-    if (!item || !['furniture', 'light'].includes(sel.kind)) return;
+    if (!item || !['furniture', 'light', 'sensor'].includes(sel.kind)) return;
     snapshot(`rotate${sel.kind}${sel.index}`);
     item.rot = (((item.rot || 0) + step) % 360 + 540) % 360 - 180;
     touch();
@@ -698,7 +711,7 @@ export async function bootEditor(root) {
     }
     doc.rooms.push(next);
     const inNext = ([px, pz]) => px >= next.rect[0] && px <= next.rect[0] + next.rect[2] && pz >= next.rect[1] && pz <= next.rect[1] + next.rect[3];
-    for (const dev of [...doc.lights, ...doc.acs]) if (dev.room === room.id && inNext(dev.pos)) dev.room = next.id;
+    for (const dev of [...doc.lights, ...doc.acs, ...doc.sensors]) if (dev.room === room.id && inNext(dev.pos)) dev.room = next.id;
     const mid = across ? [fix(x + cut), fix(z + d / 2)] : [fix(x + w / 2), fix(z + cut)];
     const door = across ? { from: [mid[0], fix(mid[1] - 0.45)], to: [mid[0], fix(mid[1] + 0.45)] } : { from: [fix(mid[0] - 0.45), mid[1]], to: [fix(mid[0] + 0.45), mid[1]] };
     doc.openings.push(stamp({ type: 'door', ...door, ...(room.level ? { level: room.level } : {}) }));
@@ -725,7 +738,7 @@ export async function bootEditor(root) {
   // The middle of the room, or the nearest place around it no other lamp stands on.
   function freeSpot(room, center) {
     const [x, z, w, d] = room.rect;
-    const taken = (p) => doc.lights.some((l) => here('light', l) && Math.hypot(l.pos[0] - p[0], l.pos[1] - p[1]) < 0.45);
+    const taken = (p) => [...doc.lights, ...doc.sensors].some((l) => here('light', l) && Math.hypot(l.pos[0] - p[0], l.pos[1] - p[1]) < 0.45);
     for (let ring = 0; ring < 4; ring++) {
       for (let k = 0; k < Math.max(1, ring * 6); k++) {
         const a = (k / Math.max(1, ring * 6)) * Math.PI * 2;
@@ -750,6 +763,7 @@ export async function bootEditor(root) {
     doc.rooms = doc.rooms.filter((r) => !ids.has(r.id));
     doc.lights = doc.lights.filter((l) => !ids.has(l.room));
     doc.acs = doc.acs.filter((a) => !ids.has(a.room));
+    doc.sensors = doc.sensors.filter((s) => !ids.has(s.room));
     forgetDevices();
   }
 
@@ -852,6 +866,23 @@ export async function bootEditor(root) {
       }, big ? sv('rect', { x: -0.62, y: -0.12, width: 1.24, height: 0.74, class: 'hit' }) : null,
         sv('rect', { x: -0.47, y: 0.08, width: 0.94, height: 0.24, rx: 0.07 }),
         sv('path', { d: 'M-0.3 0.42v0.22M0 0.42v0.3M0.3 0.42v0.22', class: 'flow' })));
+    });
+
+    // A sensor: a small tag with a letter for its kind (a vacuum or an appliance drawn its size).
+    doc.sensors.forEach((s, i) => {
+      if (!here('sensor', s)) return;
+      const type = s.type || 'generic';
+      const g = sv('g', {
+        class: `p-sensor ${type}${isSel('sensor', i) ? ' sel' : ''}${isLinked(s) ? ' linked' : ''}`, 'data-kind': 'sensor', 'data-index': i,
+        transform: `translate(${s.pos[0]} ${s.pos[1]}) rotate(${-(s.rot || 0)})`,
+      });
+      if (big) g.append(sv('circle', { r: 0.5, class: 'hit' }));
+      if (type === 'vacuum') g.append(sv('circle', { r: 0.17 }));
+      else if (type === 'appliance') g.append(sv('rect', { x: -0.3, y: -0.29, width: 0.6, height: 0.58, rx: 0.04 }), sv('circle', { r: 0.17, class: 'pin' }));
+      else if (type === 'printer') g.append(sv('rect', { x: -0.22, y: -0.22, width: 0.44, height: 0.44, rx: 0.03 }));
+      else g.append(sv('rect', { x: -0.14, y: -0.14, width: 0.28, height: 0.28, rx: 0.06, transform: 'rotate(45)' }));
+      g.append(svText({ class: 'glyph', 'text-anchor': 'middle', 'dominant-baseline': 'central', transform: `rotate(${s.rot || 0})` }, SENSOR_GLYPH[type] || 'S'));
+      kids.push(g);
     });
 
     doc.lights.forEach((l, i) => {
@@ -1026,6 +1057,7 @@ export async function bootEditor(root) {
       drag.riders = [
         ...doc.lights.filter((l) => l.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
         ...doc.acs.filter((a) => a.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
+        ...doc.sensors.filter((s) => s.room === item.id).map((o) => ({ o, pos: [...o.pos] })),
         ...doc.furniture.filter((f) => Array.isArray(f.pos) && here('furniture', f) && inside(f.pos)).map((o) => ({ o, pos: [...o.pos] })),
       ];
       drag.openings = doc.openings.filter((o) => here('opening', o) && inside(o.from) && inside(o.to)).map((o) => ({ o, from: [...o.from], to: [...o.to] }));
@@ -1120,7 +1152,7 @@ export async function bootEditor(root) {
     } else {
       const item = doc[KEYS[drag.kind]][drag.index];
       item.pos = [fix(drag.pos[0] + dx), fix(drag.pos[1] + dz)];
-      if (drag.kind === 'light') {
+      if (drag.kind === 'light' || drag.kind === 'sensor') {
         const room = roomAt(item.pos);
         if (room) item.room = room.id;
       }
@@ -1229,6 +1261,9 @@ export async function bootEditor(root) {
         row(bind(t('Wall height, m'), number(0.1), { ...prop(doc, 'wallHeight', 2.6), parse: parseNum }),
           bind(t('Inner walls shown, m'), number(0.05), { ...prop(doc, 'interiorWallHeight', 1.25), parse: parseNum })),
         bind(t('Outdoor temperature, °C'), number(1), { ...prop(doc, 'outdoorTemp', 27), parse: parseNum })),
+      section(t('Daylight'),
+        bind(t('Light in the 3D view'), choice([['sun', t('Follow the sun')], ['day', t('Always day')], ['night', t('Always night')]]), { ...prop(doc, 'daylight', 'sun'), event: 'change' }),
+        h('p.note', t('Following the sun, the model is lit by day and dark at night, as Home Assistant’s sun says (or the clock, without it). Lamps you add still light it up at night.'))),
       section(t('Default camera'),
         row(bind(t('Azimuth, °'), number(1), { ...prop(doc.camera, 'azimuth', 34), parse: parseNum }),
           bind(t('Elevation, °'), number(1), { ...prop(doc.camera, 'elevation', 47), parse: parseNum })),
@@ -1389,6 +1424,27 @@ export async function bootEditor(root) {
         h('p.note', t('Dragging the unit on the plan snaps it to the nearest wall of its room.'))),
       links.deviceSection(item, 'ac', linkHooks),
       links.sensorSection(item, linkHooks));
+    } else if (kind === 'sensor') {
+      head(item.name || item.id, t('id: {id}', { id: item.id }));
+      nodes.push(section(t('Sensor'),
+        bind(t('Name'), text(), prop(item, 'name', '')),
+        row(bind(t('Room'), choice(doc.rooms.map((r) => [r.id, r.name || r.id])), { ...prop(item, 'room'), event: 'change' }),
+          bind(t('Kind'), choice(SENSOR_TYPES.map((k) => [k, label(SENSOR_KIND_LABEL, k).replace(/^\p{Ll}/u, (c) => c.toUpperCase())])), {
+            get: () => item.type || 'generic',
+            // A new kind stands at that kind's height (a door contact high on the frame, a washer on the floor).
+            set: (v) => { item.type = v; item.y = SENSOR_HEIGHT[v]; },
+            event: 'change',
+          })),
+        h('p.note', t('Shows what the real one reports: a door open, motion, the temperature, a vacuum out cleaning, the washer running. A robot vacuum can be sent out and home, a TV or a speaker switched on and off.'))),
+      section(t('Position, m'),
+        row(bind('X', number(), { ...at(item, 'pos', 0), parse: parseNum }), bind('Z', number(), { ...at(item, 'pos', 1), parse: parseNum })),
+        row(bind(t('Height'), number(), { ...prop(item, 'y', SENSOR_HEIGHT[item.type] ?? 1.4), parse: parseNum }),
+          bind(t('Rotation, °'), number(15), { ...prop(item, 'rot', 0), parse: parseNum })),
+        h('div.fields',
+          h('button.btn', { onclick: () => rotate(90) }, icon('rotateCw', 14, 2.2), t('Turn 90°')),
+          h('button.btn', { onclick: duplicate }, icon('duplicate', 14, 2.2), t('Duplicate'))),
+        h('p.note', t('Rotation 0° faces south (towards the bottom of the plan): a sensor on a north wall.'))),
+      links.thingSection(item, linkHooks));
     } else if (kind === 'furniture') {
       const stairs = item.type === 'stairs';
       head(label(FURNITURE_LABEL, item.type), stairs ? t('Up to the floor above') : t('Decoration only'));
@@ -1874,7 +1930,7 @@ export async function bootEditor(root) {
       const [px, pz] = planPoint(ev);
       const inRoom = room && px >= room.rect[0] && px <= room.rect[0] + room.rect[2] && pz >= room.rect[1] && pz <= room.rect[1] + room.rect[3];
       const handle = kind === 'resize' || kind === 'oend';
-      if (handle || (kind && kind !== 'none' && isSel(kind, index)) || (inRoom && kind !== 'light' && kind !== 'ac')) {
+      if (handle || (kind && kind !== 'none' && isSel(kind, index)) || (inRoom && kind !== 'light' && kind !== 'ac' && kind !== 'sensor')) {
         const what = handle || isSel(kind, index) ? [kind, index] : ['room', sel.index];
         // The view holds still while something is dragged past the plan's edge.
         if (!view) view = fitBox();

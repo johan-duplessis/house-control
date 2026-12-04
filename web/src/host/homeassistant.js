@@ -85,6 +85,65 @@ export function lightCapabilities(modes = []) {
 
 export const isTemperature = (a = {}) => a.device_class === 'temperature' || ['°C', '°F'].includes(a.unit_of_measurement);
 
+/* ---------- sensors and other things to watch ---------- */
+
+const CONTACT = { door: 'door', garage_door: 'door', opening: 'door', window: 'window' };
+const PRESENCE = ['motion', 'occupancy', 'presence'];
+// A 3D printer's integrations (OctoPrint, Bambu Lab, PrusaLink, Moonraker…) name their entities so.
+const PRINTER = /octoprint|bambu|prusa|moonraker|klipper|creality|printer|3d_print/i;
+const APPLIANCE = /washing|washer|lavadora|dryer|dishwasher|machine_state|job_state|oven|cycle/i;
+
+/** What kind of sensor an entity is, for the plan (config.js SENSOR_TYPES), or null when it is none. */
+export function sensorTypeOf(id, a = {}) {
+  const domain = domainOf(id);
+  const name = `${id} ${a.friendly_name || ''}`;
+  if (domain === 'vacuum') return 'vacuum';
+  if (domain === 'media_player') return 'media';
+  if (domain === 'binary_sensor') {
+    if (CONTACT[a.device_class]) return CONTACT[a.device_class];
+    if (PRESENCE.includes(a.device_class)) return 'motion';
+    if (PRINTER.test(name)) return 'printer';
+    if (APPLIANCE.test(name)) return 'appliance';
+    return null;
+  }
+  if (domain === 'sensor') {
+    if (PRINTER.test(name)) return 'printer';
+    if (isTemperature(a)) return 'temperature';
+    if (APPLIANCE.test(name)) return 'appliance';
+    if (['power', 'energy'].includes(a.device_class) || ['W', 'kW', 'kWh'].includes(a.unit_of_measurement)) return 'meter';
+    if (['humidity', 'illuminance', 'carbon_dioxide', 'pm25'].includes(a.device_class)) return 'generic';
+  }
+  return null;
+}
+
+/** A sensor's reading: { online, state, value?, unit?, active, ...extras } (the panel words it). */
+function thingFrom(state) {
+  const id = state.entity_id;
+  const a = state.attributes || {};
+  const value = state.state;
+  const out = { online: !OFFLINE.includes(value), state: value };
+  if (!out.online) return { ...out, active: false };
+  const domain = domainOf(id);
+  const n = num(value);
+  if (n != null && domain === 'sensor') {
+    out.value = a.unit_of_measurement === '°F' ? ((n - 32) * 5) / 9 : n;
+    out.unit = a.unit_of_measurement === '°F' ? '°C' : a.unit_of_measurement || '';
+  }
+  if (domain === 'binary_sensor') out.active = value === 'on';
+  else if (domain === 'vacuum') {
+    out.active = ['cleaning', 'returning'].includes(value);
+    const battery = num(a.battery_level);
+    if (battery != null) out.battery = battery;
+  } else if (domain === 'media_player') {
+    out.active = !['off', 'standby'].includes(value);
+    if (a.media_title) out.title = a.media_title;
+  } else if (domain === 'sensor') {
+    // A state in words ("printing", "run") is active unless it is a resting one; a number is a reading.
+    out.active = n == null ? !['idle', 'stop', 'off', 'none', 'standby', 'operational', 'finish', 'finished', 'ready', 'offline'].includes(String(value).toLowerCase()) : false;
+  }
+  return out;
+}
+
 /** One entity as the editor lists it, or null when the panel has no use for it. */
 export function deviceFrom(state, room) {
   const id = state?.entity_id;
@@ -107,10 +166,13 @@ export function deviceFrom(state, room) {
       if (radiator) { d.radiator = true; d.onMode = radiatorOnMode(a); d.step = num(a.target_temp_step) || 0.5; }
       return d;
     }
-    case 'sensor':
-      return isTemperature(a) ? { ...base, kind: 'sensor', detail: 'temperature sensor' } : null;
-    default:
-      return null;
+    default: {
+      // Anything to watch. A thermometer is both: an AC's room sensor and a sensor of its own.
+      const type = sensorTypeOf(id, a);
+      if (!type) return null;
+      const unit = a.unit_of_measurement ? ` · ${a.unit_of_measurement}` : '';
+      return { ...base, kind: type === 'temperature' ? 'sensor' : 'thing', sensorType: type, detail: `${type}${a.device_class ? ` · ${a.device_class}` : ''}${unit}` };
+    }
   }
 }
 
@@ -203,6 +265,15 @@ export function callsFor(id, patch, state = {}, attributes = {}, options = {}) {
     if (!Object.keys(data).length && patch.on !== true) return [];
     return [call('turn_on', data)];
   }
+  // A robot vacuum is sent out and called home; a TV or a speaker switched on and off.
+  if (domain === 'vacuum') {
+    const service = { start: 'start', dock: 'return_to_base', pause: 'pause', locate: 'locate' }[patch.action];
+    return service ? [call(service)] : [];
+  }
+  if (domain === 'media_player') {
+    if (typeof patch.on !== 'boolean') return [];
+    return [call(patch.on ? 'turn_on' : 'turn_off')];
+  }
   if (domain !== 'climate') return [];
 
   if (isRadiator(attributes)) {
@@ -252,6 +323,9 @@ export function linksOf(plan) {
       if (entity || (kind === 'ac' && sensor)) out.set(d.id, { kind, entity, sensor, ...(d.onMode ? { onMode: d.onMode } : {}) });
     }
   }
+  for (const d of plan?.sensors || []) {
+    if (d?.id && d.link?.service === 'homeassistant' && d.link.id) out.set(d.id, { kind: 'thing', entity: d.link.id });
+  }
   return out;
 }
 
@@ -265,12 +339,28 @@ export function withRelated(links, related = {}) {
   return links;
 }
 
+/**
+ * How much daylight there is, 0 (night) to 1 (a bright day), from sun.sun's elevation: dusk runs
+ * from 6° under the horizon to 12° above it. A heavily clouded sky takes some of it away.
+ */
+export function daylightFrom(sun, weather = null) {
+  const elevation = num(sun?.attributes?.elevation);
+  if (elevation == null) return sun?.state === 'above_horizon' ? 1 : 0;
+  const day = Math.max(0, Math.min(1, (elevation + 6) / 18));
+  const clouds = num(weather?.attributes?.cloud_coverage);
+  return Math.round(day * (clouds != null ? 1 - (clouds / 100) * 0.3 : 1) * 100) / 100;
+}
+
 /** What the linked entities report, in the shape the store's applyRemote takes. */
 export function updateFrom(links, states) {
   const byId = new Map(states.map((s) => [s.entity_id, s]));
-  const lights = {}, acs = {}, features = {};
+  const lights = {}, acs = {}, features = {}, sensors = {};
   for (const [id, link] of links) {
     const state = link.entity ? byId.get(link.entity) : null;
+    if (link.kind === 'thing') {
+      sensors[id] = state ? thingFrom(state) : { online: false, state: null, active: false };
+      continue;
+    }
     const reading = state ? readingFrom(state) : null;
     if (link.kind === 'light' && reading?.light && reading.online) lights[id] = reading.light;
     if (link.kind === 'ac') {
@@ -289,5 +379,5 @@ export function updateFrom(links, states) {
       if (reading?.features) features[id] = reading.features;
     }
   }
-  return { lights, acs, features };
+  return { lights, acs, features, sensors };
 }

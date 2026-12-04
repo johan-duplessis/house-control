@@ -91,6 +91,11 @@ async function boot() {
         if (target.kind === 'light') { haptic('light'); store.toggleLight(target.id); }
         else if (target.kind === 'ac') panel.openSheet(target);
         else if (target.kind === 'room') panel.selectRoom(target.id);
+        // A sensor shows its room, its tile among that room's devices.
+        else if (target.kind === 'sensor') {
+          const room = store.sensorCfg.get(target.id)?.room;
+          if (room && panel.room !== room) panel.selectRoom(room);
+        }
       },
     });
   } catch (error) {

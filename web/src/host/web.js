@@ -40,14 +40,17 @@ export function createWebHost() {
 
   let reading = null;
   async function refresh() {
-    if (!links.size) return;
     if (reading) return reading;
     reading = (async () => {
       try {
-        await relate();
+        if (links.size) await relate();
         const states = await api('api/ha/states');
         for (const s of states) if (s.entity_id?.startsWith('climate.')) attributes.set(s.entity_id, s.attributes || {});
-        incoming.applyRemote?.(ha.updateFrom(links, states));
+        // The sun where the home is, for how light the model is without lamps.
+        const sun = states.find((s) => s.entity_id === 'sun.sun');
+        const weather = states.find((s) => s.entity_id?.startsWith('weather.'));
+        const daylight = sun ? ha.daylightFrom(sun, weather) : null;
+        incoming.applyRemote?.({ ...ha.updateFrom(links, states), ...(daylight != null ? { daylight } : {}) });
       } catch (e) {
         console.warn('Home Assistant read failed:', e.message);
       } finally {
@@ -58,7 +61,7 @@ export function createWebHost() {
   }
 
   const watched = () => {
-    const ids = new Set();
+    const ids = new Set(['sun.sun']);
     for (const l of links.values()) for (const k of ['entity', 'sensor', 'valve', 'window']) if (l[k]) ids.add(l[k]);
     return ids;
   };

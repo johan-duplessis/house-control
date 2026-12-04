@@ -49,6 +49,13 @@ export function createStore(config, { timers = true } = {}) {
   const state = { lights: {}, acs: {}, scene: null };
   for (const l of config.lights) state.lights[l.id] = defaultLight(l);
   for (const a of config.acs) state.acs[a.id] = defaultAC(a, config.outdoorTemp);
+  // What each sensor reports: { online, state, value?, unit?, active, … }. Only real ones report;
+  // an unlinked one stays quiet (and a simulated vacuum or TV goes along with what it is told).
+  const sensors = {};
+  const sensorCfg = new Map((config.sensors || []).map((s) => [s.id, s]));
+  for (const s of config.sensors || []) sensors[s.id] = { online: !s.link, simulated: !s.link, state: null, active: false };
+  // Daylight, 0 (night) to 1 (day): reported (Home Assistant's sun) or, until then, from the clock.
+  let daylight = null;
   // What each real AC can do, as reported by the native side. A simulated AC can do everything.
   const features = {};
 
@@ -257,6 +264,38 @@ export function createStore(config, { timers = true } = {}) {
       return features[id] || { modes: AC_MODES, fans: AC_FANS, sleep: true, eco: true, swing: true };
     },
 
+    sensors,
+    sensorCfg,
+
+    /** How light it is outside, 0 to 1, as the plan's `daylight` setting asks. */
+    daylight() {
+      if (config.daylight === 'day') return 1;
+      if (config.daylight === 'night') return 0;
+      if (daylight != null) return daylight;
+      // No sun to ask: a day from about half past seven to half past five, with an hour of dusk.
+      const d = new Date();
+      const h = d.getHours() + d.getMinutes() / 60;
+      return Math.max(0, Math.min(1, Math.min(h - 6.75, 18.25 - h)));
+    },
+
+    /** Sends a sensor that can do something (a vacuum, a TV) an action: { action } or { on }. */
+    async sensorAction(id, patch) {
+      const s = sensors[id];
+      if (!s) return;
+      if (s.simulated) {
+        if ('on' in patch) s.active = patch.on;
+        if (patch.action) s.active = patch.action === 'start';
+        emit({ type: 'sensor', id });
+        return;
+      }
+      try {
+        if (!isNative) return;
+        await call('command', { kind: 'sensor', id, patch, state: { ...s } });
+      } catch (error) {
+        store.onDeviceError?.(id, error.message);
+      }
+    },
+
     /** True for a radiator: it heats or is off, in half degrees. */
     isRadiator(id) { return acCfg.get(id)?.type === 'radiator'; },
 
@@ -354,6 +393,15 @@ export function createStore(config, { timers = true } = {}) {
         features[id] = f;
         any = true;
       }
+      for (const [id, reading] of Object.entries(update.sensors || {})) {
+        if (!sensors[id] || JSON.stringify(sensors[id]) === JSON.stringify(reading)) continue;
+        sensors[id] = reading;
+        any = true;
+      }
+      if (typeof update.daylight === 'number' && update.daylight !== daylight) {
+        daylight = update.daylight;
+        for (const fn of listeners) fn({ type: 'daylight' });
+      }
       if (any) emit({ type: 'bulk', remote: true });
     },
   };
@@ -381,6 +429,15 @@ export function createStore(config, { timers = true } = {}) {
       for (const fn of listeners) fn({ type: 'tick' });
     }
   }, 1000);
+
+  // Without a sun to ask, the clock moves the daylight along: check it once a minute.
+  let shownDaylight = store.daylight();
+  setInterval(() => {
+    const d = store.daylight();
+    if (Math.abs(d - shownDaylight) < 0.01) return;
+    shownDaylight = d;
+    for (const fn of listeners) fn({ type: 'daylight' });
+  }, 60000);
 
   // Without real sensors the room temperature is simulated: it drifts towards the
   // set-point while an AC runs and back towards the outdoor-ish ambient when it is off.

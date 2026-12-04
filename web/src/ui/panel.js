@@ -8,6 +8,7 @@ import { lightColor } from '../three/lights.js';
 // The glow of an outlet that is on: what is plugged in has no colour of its own.
 const OUTLET_ON = '#62f0a2';
 import { MODE_COLORS } from '../three/ac.js';
+import { SENSOR_COLORS } from '../three/sensor.js';
 import { AC_SWINGS, AC_TIMER_STEPS } from '../store.js';
 import { t, tc, tn, formatDuration, formatNumber } from '../i18n.js';
 import { haptic, isPhone } from '../bridge.js';
@@ -41,6 +42,42 @@ function heatStatus(s) {
   if (s.window) return t('Window open');
   if (s.idle) return t('Idle');
   return s.valve != null ? t('Heating · valve {percent}%', { percent: formatNumber(s.valve) }) : t('Heating');
+}
+
+const SENSOR_ICON = { door: 'door', window: 'window', motion: 'motion', temperature: 'thermo', vacuum: 'vacuum', appliance: 'washer', printer: 'printer', meter: 'meter', generic: 'activity' };
+const sensorIcon = (cfg) => (cfg.type === 'media' ? (/\btv\b|tele|qled|oled/i.test(`${cfg.name} ${cfg.link?.id || ''}`) ? 'tv' : 'speaker') : SENSOR_ICON[cfg.type] || 'activity');
+
+// A state as Home Assistant words it ("returning", "run") made readable: "Returning", "Run".
+const said = (v) => String(v ?? '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+const VACUUM_STATE = { cleaning: () => t('Cleaning'), docked: () => t('Docked'), returning: () => t('Going home'), paused: () => t('Paused'), idle: () => t('Idle'), error: () => t('Needs help') };
+
+// A washer's or a printer's state words (Samsung: run, stop, pause; OctoPrint: Printing, Operational).
+const MACHINE_STATE = { run: () => t('Running'), running: () => t('Running'), stop: () => t('Off'), off: () => t('Off'), pause: () => t('Paused'), paused: () => t('Paused'), printing: () => t('Printing'), operational: () => t('Ready'), idle: () => t('Idle'), finish: () => t('Done'), finished: () => t('Done') };
+
+/** What a sensor says right now, in a few words. */
+function sensorStatus(cfg, s) {
+  if (!s || s.online === false) return t('Offline');
+  const reading = s.value != null ? `${formatNumber(s.value, Math.abs(s.value) < 100 && !Number.isInteger(s.value) ? 1 : 0)}${s.unit === '°C' ? '°' : s.unit ? ` ${s.unit}` : ''}` : null;
+  switch (cfg.type) {
+    case 'door':
+    case 'window': return s.state == null && s.simulated ? t('Not linked') : s.active ? t('Open') : t('Closed');
+    case 'motion': return s.state == null && s.simulated ? t('Not linked') : s.active ? t('Motion') : t('Clear');
+    case 'vacuum': {
+      const words = VACUUM_STATE[s.state]?.() || (s.simulated ? (s.active ? t('Cleaning') : t('Docked')) : said(s.state));
+      return s.battery != null ? `${words} · ${formatNumber(s.battery)}%` : words;
+    }
+    case 'media':
+      if (s.simulated) return s.active ? t('On') : t('Off');
+      if (!s.active) return t('Off');
+      return s.title ? `${said(s.state)} · ${s.title}` : said(s.state);
+    case 'appliance':
+    case 'printer':
+      if (reading) return reading;
+      if (s.simulated) return s.active ? t('Running') : t('Off');
+      return MACHINE_STATE[String(s.state).toLowerCase()]?.() || said(s.state);
+    default:
+      return reading ?? (s.simulated ? t('Not linked') : said(s.state));
+  }
 }
 
 function acTemperatureColor(target, cfg) {
@@ -294,8 +331,47 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
   }
 
+  // Something to watch: a door, a thermometer, the washing machine. A vacuum or a TV also has a
+  // button: send it out or call it home, switch it on or off.
+  function sensorTile(cfg) {
+    const sub = h('div.tile-sub');
+    const color = SENSOR_COLORS[cfg.type] || SENSOR_COLORS.generic;
+    const acts = cfg.type === 'vacuum' || cfg.type === 'media';
+    const btnIcon = h('span');
+    const btn = acts ? h('button.mini-power', {
+      'aria-label': cfg.type === 'vacuum' ? t('Start or send {name} home', { name: cfg.name }) : t('{name} power', { name: cfg.name }),
+      onclick: (e) => { e.stopPropagation(); haptic('medium'); act(); },
+    }, btnIcon) : null;
+    const act = () => {
+      const s = store.sensors[cfg.id];
+      if (cfg.type === 'vacuum') store.sensorAction(cfg.id, { action: s.active ? 'dock' : 'start' });
+      else store.sensorAction(cfg.id, { on: !s.active });
+    };
+    const el = h('div.tile.sensor', { role: 'group', 'aria-label': cfg.name, vars: { '--c': color } },
+      h('div.bubble', icon(sensorIcon(cfg), 19)),
+      h('div.tile-text', h('div.tile-name', cfg.name), sub),
+      btn);
+    let shownBtn = null;
+    return {
+      el, cfg, kind: 'sensor',
+      update() {
+        const s = store.sensors[cfg.id];
+        el.classList.toggle('on', Boolean(s?.active));
+        el.classList.toggle('offline', s?.online === false);
+        const status = sensorStatus(cfg, s);
+        sub.textContent = ui.room === 'all' && !isPhone ? `${status} · ${roomName.get(cfg.room)}` : status;
+        if (btn) {
+          const look = cfg.type === 'vacuum' ? (s?.active ? 'home' : 'play') : 'power';
+          if (look !== shownBtn) { btnIcon.replaceChildren(icon(look, 16, 2.2)); shownBtn = look; }
+          btn.disabled = s?.online === false;
+        }
+      },
+    };
+  }
+
   for (const cfg of config.acs) tiles.set(cfg.id, acTile(cfg));
   for (const cfg of config.lights) tiles.set(cfg.id, lightTile(cfg));
+  for (const cfg of config.sensors || []) tiles.set(cfg.id, sensorTile(cfg));
 
   function toggleLight(id) {
     haptic('light');
@@ -318,6 +394,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         if (ui.room === 'all') nodes.push(h('div.group-label', room.name));
         devices.filter((t) => t.kind === 'ac').forEach(add);
         devices.filter((t) => t.kind === 'light').forEach(add);
+        devices.filter((t) => t.kind === 'sensor').forEach(add);
       }
       if (multiLevel && ui.room === 'all' && nodes.length > before) nodes.splice(before, 0, h('div.level-label', level.name));
     }
@@ -672,6 +749,10 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       const cfg = store.lightCfg.get(hit.id);
       const s = state.lights[hit.id];
       name = cfg.name; status = lightStatus(cfg, s); on = s.on; color = cfg.outlet ? OUTLET_ON : css(lightColor(s, tmp));
+    } else if (hit.kind === 'sensor') {
+      const cfg = store.sensorCfg.get(hit.id);
+      const s = store.sensors[hit.id];
+      name = cfg.name; status = sensorStatus(cfg, s); on = Boolean(s?.active); color = SENSOR_COLORS[cfg.type] || SENSOR_COLORS.generic;
     } else {
       const cfg = store.acCfg.get(hit.id);
       const s = state.acs[hit.id];

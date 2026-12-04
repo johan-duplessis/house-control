@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- **Sensors and other devices to watch**: door and window contacts, motion sensors, thermometers,
+  a robot vacuum, a TV or a speaker, a washing machine or another appliance, a 3D printer and an
+  energy meter. Add one in the editor (**Sensor**), put it where it really is and link it to its Home
+  Assistant entity: the kind is matched for you. Each shows in the 3D model with a status light (a
+  door open, motion, the washer running) and as a tile among its room's devices.
+- A robot vacuum can be sent out and called home from its tile, a TV or a speaker switched on and off.
+- **Daylight**: the 3D view is lit by day and dark at night, following Home Assistant's sun (and how
+  cloudy it is), or the clock without it. A home without smart lamps is no longer dark in daytime.
+  Editor → Home → **Daylight** can keep it always day or always night instead.
+
 ## 0.3.1
 
 - On a phone, the editor's **Home** section now has **Import…** and **Export…** for the plan file.
