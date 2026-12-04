@@ -72,7 +72,7 @@ async function boot() {
     onMenu: (anchor, reason) => {
       if (reason === 'escape') post('close');
       else if (reason === 'agent') post('openAgent');
-      else if (isPhone) post('openSettings'); // plans, sync and sign-in are native screens there
+      else if (isPhone && !isWeb) post('openSettings'); // plans, sync and sign-in are native screens there
       else planMenu(anchor);
     },
   });
@@ -235,7 +235,9 @@ async function boot() {
     }
     if (isWeb) {
       items.push('-',
-        { label: t('Edit home…'), action: () => post('openEditor') });
+        { label: t('Edit home…'), action: () => post('openEditor') },
+        // Photos are kept by the add-on's server: there is nowhere to put them in a demo.
+        ...(current === 'custom' ? [{ label: t('Photo walk…'), action: () => { location.href = './?mode=photos'; } }] : []));
     } else if (isNative) {
       items.push('-',
         { label: t('Edit home…'), action: () => post('openEditor') },
@@ -303,6 +305,9 @@ if (mode === 'editor') {
   import('./editor/editor.js').then((m) => m.bootEditor(app)).catch((e) => fatal(t('Editor failed to start'), e));
 } else if (mode === 'agent') {
   import('./agent/console.js').then((m) => m.bootConsole(app)).catch((e) => fatal(t('AI Access failed to start'), e));
+} else if (mode === 'photos') {
+  document.documentElement.classList.add('mode-photos');
+  import('./photos/walk.js').then((m) => m.bootPhotoWalk(app)).catch((e) => fatal(t('Photo walk failed to start'), e));
 } else if (mode === 'island') {
   document.documentElement.classList.add('mode-island');
   import('./island/island.js').then((m) => m.bootIsland(app)).catch((e) => console.error(e));

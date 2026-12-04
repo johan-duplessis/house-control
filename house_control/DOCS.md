@@ -14,6 +14,17 @@ Home Assistant: the add-on talks to it through the Supervisor, so there is no to
    `climate.*` entity: it turns into a radiator by itself.
 4. Press **Save & apply**. The plan is kept in the add-on's own storage and included in backups.
 
+## Photo walk
+
+To make the model look like your home, take a photo walk: open the menu (top right) →
+**Photo walk…** on your phone. Each numbered pin is a spot to stand on, and its arrow shows which way
+to point the camera. After each photo the walk moves to the next spot. When you are done, open
+**Edit home…** and press **Download photos** under Home. You get one zip with the photos, the spot
+each one was taken from, and the plan. Give it to an AI assistant to correct the plan, then import
+the result.
+
+The photos stay in the add-on's storage on this Home Assistant (and in its backups).
+
 ## On the iPhone
 
 Open Home Assistant in the Companion app and tap **House** in the sidebar: the iPhone gets the

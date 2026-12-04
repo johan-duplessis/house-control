@@ -8,7 +8,7 @@ import { createWorld } from '../three/world.js';
 import { FURNITURE_TYPES, footprint } from '../three/furniture.js';
 import { h, clamp } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
-import { isNative, isPhone, platform, call, post, haptic, incoming } from '../bridge.js';
+import { isNative, isWeb, isPhone, platform, call, post, haptic, incoming } from '../bridge.js';
 import { createConnections } from './connections.js';
 import { t, tc, tn, formatNumber } from '../i18n.js';
 
@@ -1233,6 +1233,12 @@ export async function bootEditor(root) {
         row(bind(t('Azimuth, °'), number(1), { ...prop(doc.camera, 'azimuth', 34), parse: parseNum }),
           bind(t('Elevation, °'), number(1), { ...prop(doc.camera, 'elevation', 47), parse: parseNum })),
         h('p.note', t('Walls facing the camera are cut away, so the azimuth decides which side of the home is open.'))),
+      // The photo walk's photos live on the add-on's server (web version only).
+      isWeb ? section(t('Photos of the home'),
+        h('div.fields',
+          h('a.btn.wide', { href: './?mode=photos' }, icon('camera', 14), t('Photo walk')),
+          h('a.btn.wide', { href: './api/photos.zip', download: 'house-photos.zip' }, icon('download', 14), t('Download photos'))),
+        h('p.note', t('Take a photo from each spot the walk shows you, then download them all with the plan in one zip. They stay on this Home Assistant and are in its backups.'))) : null,
       isPhone ? null : section(t('Shortcuts'),
         h('dl.keys',
           h('dt', t('Scroll · ⌘ scroll or pinch')), h('dd', t('Move around · zoom')),

@@ -7,7 +7,7 @@
 // access token), and keep the port on your own network: whoever reaches it controls the devices.
 import http from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
-import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir, stat, unlink } from 'node:fs/promises';
 import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -172,6 +172,105 @@ async function savePlan(plan) {
   await rename(tmp, PLAN);
 }
 
+/* ---------- photos of the home (the photo walk) ---------- */
+// Kept in /data/photos beside the plan: never anywhere else, and in Home Assistant's backups.
+// photos.json lists them with where each was taken and which way the phone pointed.
+
+const PHOTOS = join(DATA, 'photos');
+const PHOTO_INDEX = join(PHOTOS, 'photos.json');
+const PHOTO_ID = /^[a-z0-9-]{6,64}$/;
+
+async function photoList() {
+  try { return JSON.parse(await readFile(PHOTO_INDEX, 'utf8')); } catch { return []; }
+}
+
+async function savePhotoList(list) {
+  await mkdir(PHOTOS, { recursive: true });
+  await writeFile(`${PHOTO_INDEX}.tmp`, JSON.stringify(list, null, 2));
+  await rename(`${PHOTO_INDEX}.tmp`, PHOTO_INDEX);
+}
+
+const short = (v, n = 80) => (typeof v === 'string' ? v.slice(0, n) : null);
+const point = (v) => (Array.isArray(v) && v.length === 2 && v.every(Number.isFinite) ? v : null);
+
+async function addPhoto(data) {
+  const match = /^data:image\/jpeg;base64,([A-Za-z0-9+/=]+)$/.exec(String(data?.image || ''));
+  if (!match) throw Object.assign(new Error('Send the photo as a JPEG data URL'), { status: 400 });
+  const bytes = Buffer.from(match[1], 'base64');
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw Object.assign(new Error('Not a JPEG'), { status: 400 });
+  const id = `${new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`;
+  const entry = {
+    id, file: `${id}.jpg`, takenAt: new Date().toISOString(),
+    pin: short(data.pin), kind: short(data.kind, 20), room: short(data.room), roomName: short(data.roomName),
+    device: short(data.device), level: short(data.level),
+    pos: point(data.pos), dir: point(data.dir), yaw: Number.isFinite(data.yaw) ? data.yaw : null,
+    width: Number(data.width) || null, height: Number(data.height) || null,
+  };
+  await mkdir(PHOTOS, { recursive: true });
+  await writeFile(join(PHOTOS, entry.file), bytes);
+  const list = await photoList();
+  list.push(entry);
+  await savePhotoList(list);
+  return entry;
+}
+
+async function removePhoto(id) {
+  const list = await photoList();
+  const entry = list.find((p) => p.id === id);
+  if (!entry) throw Object.assign(new Error('No such photo'), { status: 404 });
+  await savePhotoList(list.filter((p) => p.id !== id));
+  await unlink(join(PHOTOS, entry.file)).catch(() => {});
+}
+
+// A plain (stored, uncompressed) zip: JPEGs do not shrink anyway, and it needs no library.
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function zip(files) {
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const { name, data } of files) {
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    const head = Buffer.alloc(46);
+    head.writeUInt32LE(0x02014b50, 0); head.writeUInt16LE(20, 4); head.writeUInt16LE(20, 6); head.writeUInt16LE(0x0800, 8);
+    head.writeUInt32LE(crc, 16); head.writeUInt32LE(data.length, 20); head.writeUInt32LE(data.length, 24);
+    head.writeUInt16LE(nameBuf.length, 28); head.writeUInt32LE(offset, 42);
+    parts.push(local, nameBuf, data);
+    central.push(head, nameBuf);
+    offset += 30 + nameBuf.length + data.length;
+  }
+  const dir = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(dir.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, dir, end]);
+}
+
+async function photoZip() {
+  const list = await photoList();
+  const files = [];
+  for (const p of list) {
+    try { files.push({ name: `photos/${p.file}`, data: await readFile(join(PHOTOS, p.file)) }); } catch { /* lost file: skip it */ }
+  }
+  files.push({ name: 'photos.json', data: Buffer.from(JSON.stringify(list, null, 2)) });
+  const plan = await loadPlan();
+  if (plan) files.push({ name: 'plan.json', data: Buffer.from(JSON.stringify(plan, null, 2)) });
+  return zip(files);
+}
+
 /* ---------- HTTP ---------- */
 
 function send(res, status, body, type = 'application/json; charset=utf-8') {
@@ -238,6 +337,23 @@ const server = http.createServer(async (req, res) => {
     if (path === '/api/plan' && req.method === 'GET') return send(res, 200, (await loadPlan()) || {});
     if (path === '/api/plan' && req.method === 'PUT') { await savePlan(await body(req)); log('Plan saved'); return send(res, 200, { ok: true }); }
     if (path === '/api/info') return send(res, 200, await info());
+    if (path === '/api/photos' && req.method === 'GET') return send(res, 200, { photos: await photoList() });
+    if (path === '/api/photos' && req.method === 'POST') { const p = await addPhoto(await body(req, 12 * 1024 * 1024)); log(`Photo ${p.id} (${p.pin})`); return send(res, 200, p); }
+    if (path === '/api/photos.zip') {
+      const data = await photoZip();
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': 'attachment; filename="house-photos.zip"', 'cache-control': 'no-store' });
+      return res.end(data);
+    }
+    const photo = path.match(/^\/api\/photos\/([a-z0-9-]+)(\.jpg)?$/);
+    if (photo && PHOTO_ID.test(photo[1])) {
+      if (req.method === 'DELETE' && !photo[2]) { await removePhoto(photo[1]); log(`Photo ${photo[1]} deleted`); return send(res, 200, { ok: true }); }
+      if (req.method === 'GET' && photo[2]) {
+        const entry = (await photoList()).find((p) => p.id === photo[1]);
+        if (!entry) return send(res, 404, { error: 'No such photo' });
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400' });
+        return res.end(await readFile(join(PHOTOS, entry.file)));
+      }
+    }
     if (path === '/api/ha/states') return send(res, 200, await ha('/api/states'));
     if (path === '/api/ha/areas') return send(res, 200, await areas());
     if (path === '/api/ha/related') return send(res, 200, await related());
