@@ -56,6 +56,23 @@ export function modeTable(hvacModes = []) {
   return out;
 }
 
+/* ---------- radiators ---------- */
+
+/** A climate entity that can only heat: a radiator valve (TRV) or an electric heater. */
+export function isRadiator(a = {}) {
+  const modes = a.hvac_modes || [];
+  return modes.includes('heat') && !modes.some((m) => ['cool', 'dry', 'fan_only', 'heat_cool'].includes(m));
+}
+
+/**
+ * The HVAC mode a radiator is switched on with. Tuya valves (Moes HY368 and its many twins, the
+ * ones with a "manual" preset) only regulate to their target in "auto": in "heat" they open fully.
+ */
+export function radiatorOnMode(a = {}) {
+  const modes = a.hvac_modes || [];
+  return modes.includes('auto') && (a.preset_modes || []).includes('manual') ? 'auto' : 'heat';
+}
+
 /* ---------- devices, for the editor ---------- */
 
 export function lightCapabilities(modes = []) {
@@ -83,9 +100,11 @@ export function deviceFrom(state, room) {
     case 'switch':
       return { ...base, kind: 'light', detail: 'switch · on/off' };
     case 'climate': {
-      const d = { ...base, kind: 'ac', detail: `climate · ${(a.hvac_modes || []).join(', ')}` };
+      const radiator = isRadiator(a);
+      const d = { ...base, kind: 'ac', detail: `${radiator ? 'radiator' : 'climate'} · ${(a.hvac_modes || []).join(', ')}` };
       const lo = num(a.min_temp), hi = num(a.max_temp);
-      if (lo != null && hi != null) { d.min = Math.max(lo, 10); d.max = Math.min(hi, 32); }
+      if (lo != null && hi != null) { d.min = Math.max(lo, radiator ? 5 : 10); d.max = Math.min(hi, radiator ? 30 : 32); }
+      if (radiator) { d.radiator = true; d.onMode = radiatorOnMode(a); d.step = num(a.target_temp_step) || 0.5; }
       return d;
     }
     case 'sensor':
@@ -118,6 +137,17 @@ export function readingFrom(state) {
       light.color = hexOf(a.rgb_color);
     }
     reading.light = light;
+  } else if (domain === 'climate' && isRadiator(a)) {
+    // A radiator heats or is off: no modes, fans or presets to offer. "Idle" is a valve that is
+    // on but closed because the room is warm enough.
+    const ac = { on: value !== 'off', mode: 'heat' };
+    ac.idle = ac.on && a.hvac_action != null && a.hvac_action !== 'heating';
+    const t = num(a.temperature);
+    if (t != null) ac.target = t;
+    const room = num(a.current_temperature);
+    if (room != null) ac.roomTemp = room;
+    reading.ac = ac;
+    reading.features = { modes: [], fans: [], swing: false, sleep: false, eco: false, radiator: true };
   } else if (domain === 'climate') {
     const modes = modeTable(a.hvac_modes || []);
     const ac = { on: value !== 'off' };
@@ -155,7 +185,7 @@ export function readingFrom(state) {
 /* ---------- commands ---------- */
 
 /** The service calls that apply `patch` to entity `id`: [{ domain, service, data }]. */
-export function callsFor(id, patch, state = {}, attributes = {}) {
+export function callsFor(id, patch, state = {}, attributes = {}, options = {}) {
   const domain = domainOf(id);
   const call = (service, data = {}, d = domain) => ({ domain: d, service, data: { entity_id: id, ...data } });
 
@@ -174,6 +204,15 @@ export function callsFor(id, patch, state = {}, attributes = {}) {
     return [call('turn_on', data)];
   }
   if (domain !== 'climate') return [];
+
+  if (isRadiator(attributes)) {
+    if (patch.on === false) return [call('set_hvac_mode', { hvac_mode: 'off' })];
+    const hvac = options.onMode || radiatorOnMode(attributes);
+    const turnOn = patch.on === true || (state.on === false && typeof patch.target === 'number');
+    // One call sets the target and switches the valve on, so it never heats to the old target first.
+    if (typeof patch.target === 'number') return [call('set_temperature', { temperature: patch.target, ...(turnOn ? { hvac_mode: hvac } : {}) })];
+    return turnOn ? [call('set_hvac_mode', { hvac_mode: hvac })] : [];
+  }
 
   const fans = fanTable(attributes.fan_modes || []);
   const modes = modeTable(attributes.hvac_modes || []);
@@ -210,10 +249,20 @@ export function linksOf(plan) {
       if (!d?.id) continue;
       const entity = d.link?.service === 'homeassistant' && d.link.id ? d.link.id : null;
       const sensor = d.sensor?.service === 'homeassistant' && d.sensor.id ? d.sensor.id : null;
-      if (entity || (kind === 'ac' && sensor)) out.set(d.id, { kind, entity, sensor });
+      if (entity || (kind === 'ac' && sensor)) out.set(d.id, { kind, entity, sensor, ...(d.onMode ? { onMode: d.onMode } : {}) });
     }
   }
   return out;
+}
+
+/** Adds each radiator's valve-position sensor and open-window sensor (siblings on its device). */
+export function withRelated(links, related = {}) {
+  for (const link of links.values()) {
+    const r = link.entity ? related[link.entity] : null;
+    if (r?.valve) link.valve = r.valve;
+    if (r?.window) link.window = r.window;
+  }
+  return links;
 }
 
 /** What the linked entities report, in the shape the store's applyRemote takes. */
@@ -229,6 +278,13 @@ export function updateFrom(links, states) {
       const sensorState = link.sensor ? byId.get(link.sensor) : null;
       const t = sensorState ? readingFrom(sensorState).temperature : null;
       if (t != null) ac.roomTemp = t;
+      if (reading?.features?.radiator) {
+        const valve = link.valve ? byId.get(link.valve) : null;
+        const open = valve && !OFFLINE.includes(valve.state) ? num(valve.state) : null;
+        ac.valve = open != null ? Math.max(0, Math.min(100, Math.round(open))) : null;
+        const win = link.window ? byId.get(link.window) : null;
+        ac.window = win?.state === 'on';
+      }
       if (Object.keys(ac).length) acs[id] = ac;
       if (reading?.features) features[id] = reading.features;
     }

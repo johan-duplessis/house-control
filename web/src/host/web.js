@@ -30,12 +30,21 @@ export function createWebHost() {
 
   /* ---------- reading the linked devices ---------- */
 
+  // Each climate entity's valve-position and open-window sensors, looked up once per plan.
+  let related = null;
+  async function relate() {
+    if (related) return;
+    related = await api('api/ha/related').catch(() => ({}));
+    ha.withRelated(links, related);
+  }
+
   let reading = null;
   async function refresh() {
     if (!links.size) return;
     if (reading) return reading;
     reading = (async () => {
       try {
+        await relate();
         const states = await api('api/ha/states');
         for (const s of states) if (s.entity_id?.startsWith('climate.')) attributes.set(s.entity_id, s.attributes || {});
         incoming.applyRemote?.(ha.updateFrom(links, states));
@@ -50,7 +59,7 @@ export function createWebHost() {
 
   const watched = () => {
     const ids = new Set();
-    for (const l of links.values()) { if (l.entity) ids.add(l.entity); if (l.sensor) ids.add(l.sensor); }
+    for (const l of links.values()) for (const k of ['entity', 'sensor', 'valve', 'window']) if (l[k]) ids.add(l[k]);
     return ids;
   };
 
@@ -87,7 +96,7 @@ export function createWebHost() {
     const link = links.get(id);
     if (!link?.entity) return { ok: true }; // simulated device: nothing to send
     if (link.entity.startsWith('climate.') && !attributes.has(link.entity)) await refresh();
-    const calls = ha.callsFor(link.entity, ha.withPower(patch, state), state, attributes.get(link.entity));
+    const calls = ha.callsFor(link.entity, ha.withPower(patch, state), state, attributes.get(link.entity), { onMode: link.onMode });
     return enqueue(link.entity, async () => {
       for (const c of calls) await api(`api/ha/services/${c.domain}/${c.service}`, { method: 'POST', body: c.data });
       return { ok: true };
@@ -140,6 +149,7 @@ export function createWebHost() {
       await api('api/plan', { method: 'PUT', body: config });
       plan = config;
       links = ha.linksOf(plan);
+      related = null;
       return { ok: true };
     },
     exportPlan({ config }) { download(config); return { ok: true }; },

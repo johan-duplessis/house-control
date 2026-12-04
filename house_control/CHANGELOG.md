@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0
+
+- Radiators. A heat-only `climate.*` entity (a radiator valve or a heater) becomes a radiator: a
+  panel radiator low on its wall in the 3D model that glows while it heats, and a sheet with the
+  target in half degrees, Comfort and Eco one tap away, how far the valve is open and whether it
+  saw an open window. Linking such an entity in the editor makes the device a radiator by itself;
+  the editor's **Type** field switches any device between AC and radiator.
+- Tuya valves (Moes HY368 and its twins) are switched on in `auto`, the only mode in which they
+  regulate to their target.
+- A target or power change sent to a radiator is kept on screen for 25 seconds, so a valve that
+  reports back late does not make the panel jump back.
+- A home without lights no longer says "No lights on" or shows **All on** / **All off**.
+
 ## 0.1.1
 
 - Fix the install: the image now builds from Home Assistant's multi-platform base image instead of

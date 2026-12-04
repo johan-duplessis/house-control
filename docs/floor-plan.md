@@ -172,6 +172,9 @@ Decoration only. Every piece has `type`, `pos` (`[x, z]` of its centre), an opti
 | `min`, `max` | Range of the target temperature. Defaults `16` and `30` |
 | `link`, `tuya` | Link to a real device — see below |
 | `sensor` | A thermometer for the room — see below |
+| `type` | `"radiator"` for a radiator (web version and Home Assistant add-on): heats only, steps in half degrees, `y` defaults to `0.15` and `min` to `5`. Other apps show it as an AC |
+| `comfortTemp`, `ecoTemp` | A radiator's Comfort and Eco temperatures. Defaults `20` and `17` |
+| `onMode` | The Home Assistant HVAC mode a radiator is switched on with: `heat` or `auto`. Set when it is linked |
 
 ## `scenes`
 

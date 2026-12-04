@@ -82,6 +82,27 @@ async function areas() {
   return out;
 }
 
+/**
+ * For each climate entity, the sensors on the same device that a radiator panel shows: how far
+ * its valve is open (a `sensor.*_position` or `*_valve*` in %) and its open-window detection.
+ */
+async function related() {
+  const template = "{% for c in states.climate %}{% set dev = device_id(c.entity_id) %}{% if dev %}"
+    + "{% for e in device_entities(dev) %}"
+    + "{% if e.startswith('sensor.') and (e.endswith('_position') or 'valve' in e) and state_attr(e, 'unit_of_measurement') in ['%', None] %}{{ c.entity_id }}\tvalve\t{{ e }}\n{% endif %}"
+    + "{% if e.startswith('binary_sensor.') and (state_attr(e, 'device_class') == 'window' or e.endswith('_window_open') or e.endswith('_window')) %}{{ c.entity_id }}\twindow\t{{ e }}\n{% endif %}"
+    + "{% endfor %}{% endif %}{% endfor %}";
+  const text = await ha('/api/template', { method: 'POST', body: { template }, raw: true });
+  const out = {};
+  for (const line of text.split('\n')) {
+    const [climate, key, entity] = line.split('\t');
+    if (!climate || !entity) continue;
+    out[climate] ||= {};
+    out[climate][key] ||= entity.trim();
+  }
+  return out;
+}
+
 /* ---------- live updates: one socket to Home Assistant, relayed to every open page ---------- */
 
 const listeners = new Set();
@@ -113,7 +134,7 @@ function connectSocket() {
     else if (msg.type === 'auth_invalid') { log('Home Assistant refused the token on the websocket'); ws.close(); }
     else if (msg.type === 'event') {
       const id = msg.event?.data?.entity_id;
-      if (id && /^(light|switch|climate|sensor)\./.test(id)) relay(id);
+      if (id && /^(light|switch|climate|sensor|binary_sensor)\./.test(id)) relay(id);
     }
   };
   const retry = () => {
@@ -207,6 +228,7 @@ const server = http.createServer(async (req, res) => {
     if (path === '/api/info') return send(res, 200, await info());
     if (path === '/api/ha/states') return send(res, 200, await ha('/api/states'));
     if (path === '/api/ha/areas') return send(res, 200, await areas());
+    if (path === '/api/ha/related') return send(res, 200, await related());
     const call = path.match(/^\/api\/ha\/services\/([a-z_]+)\/([a-z_]+)$/);
     if (call && req.method === 'POST') {
       const [, domain, service] = call;
