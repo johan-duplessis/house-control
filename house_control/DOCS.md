@@ -10,7 +10,8 @@ Home Assistant: the add-on talks to it through the Supervisor, so there is no to
 2. Open the menu (top right) → **Edit home…**. Draw your rooms, or press **Import…** to load a
    floor plan file (the format is in `docs/floor-plan.md` of the repository).
 3. Select a lamp or an AC on the plan and pick its entity under **Real device**. Anything not
-   linked stays simulated.
+   linked stays simulated. Add a radiator with the **AC** tool and link it to the radiator's
+   `climate.*` entity: it turns into a radiator by itself.
 4. Press **Save & apply**. The plan is kept in the add-on's own storage and included in backups.
 
 ## On the iPhone
@@ -25,6 +26,7 @@ touch layout. In Safari, open it the same way and use **Share → Add to Home Sc
 | `light.*` | A lamp: on/off, brightness, white temperature and colour as its colour modes allow |
 | `switch.*` | A lamp on a plug: on/off |
 | `climate.*` | An air conditioner: power, target, modes, fan speeds, swing, `eco` and `sleep` presets |
+| `climate.*` that can only heat | A radiator: power, target in half degrees, Comfort and Eco temperatures, valve position and open-window state from its device's sensors |
 | `sensor.*` with `device_class: temperature` | A thermometer for an AC's room |
 
 Changes made elsewhere (a wall switch, an automation) show up within a second.

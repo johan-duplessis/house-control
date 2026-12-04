@@ -13,6 +13,15 @@ function defaultLight(cfg) {
 }
 
 function defaultAC(cfg, outdoor) {
+  if (cfg.type === 'radiator') {
+    return {
+      on: false, target: cfg.comfortTemp, mode: 'heat', fan: 'auto', swing: 'off', sleep: false, eco: false,
+      roomTemp: 18, idle: false, timerEnd: null,
+      // Reported by the valve, never sent: how far it is open (%, or null when unknown) and
+      // whether it has shut itself because it saw a window open.
+      valve: null, window: false,
+    };
+  }
   return {
     on: false, target: 24, mode: 'cool', fan: 'auto', swing: 'swing',
     sleep: false, eco: false, roomTemp: Math.min(outdoor - 2, 27),
@@ -162,12 +171,41 @@ export function createStore(config, { timers = true } = {}) {
     return true;
   }
 
-  function writeAC(id, patch, { remote = false } = {}) {
+  // Radiator valves are sleepy: they report a new target or power state seconds after taking it,
+  // and the reading in between still has the old one. What was just sent here is held for a while,
+  // so the panel does not jump back and forth.
+  const HOLD = 25000;
+  const holds = new Map(); // AC id -> { key: { value, until } }
+
+  function hold(id, diff) {
+    if (acCfg.get(id)?.type !== 'radiator') return;
+    const h = holds.get(id) || {};
+    for (const key of ['on', 'target']) if (key in diff) h[key] = { value: diff[key], until: Date.now() + HOLD };
+    holds.set(id, h);
+  }
+
+  function unheld(id, patch) {
+    const h = holds.get(id);
+    if (!h) return patch;
+    const out = { ...patch };
+    const now = Date.now();
+    for (const [key, { value, until }] of Object.entries(h)) {
+      if (until < now) delete h[key];               // the valve had its time: believe it again
+      else if (!(key in out)) continue;
+      else if (out[key] === value) delete h[key];   // it has taken the new value
+      else delete out[key];                         // still the old value: keep showing ours
+    }
+    if (!Object.keys(h).length) holds.delete(id);
+    return out;
+  }
+
+  function writeAC(id, patch, { remote = false, device = false } = {}) {
     const cur = state.acs[id];
     const cfg = acCfg.get(id);
     if (!cur) return false;
-    const clean = { ...patch };
-    if ('target' in clean) clean.target = clamp(Math.round(clean.target), cfg.min, cfg.max);
+    const clean = device ? unheld(id, patch) : { ...patch };
+    const step = cfg.step || 1;
+    if ('target' in clean) clean.target = clamp(Math.round(clean.target / step) * step, cfg.min, cfg.max);
     // Switched on here: running until the thermostat says otherwise at the next poll.
     if (!remote && clean.on === true && !cur.on) clean.idle = false;
     // Off, however it happened, ends the timer.
@@ -177,8 +215,8 @@ export function createStore(config, { timers = true } = {}) {
     if (!Object.keys(diff).length) return false;
     const before = Object.fromEntries(Object.keys(diff).map((k) => [k, cur[k]]));
     Object.assign(cur, clean);
-    const { roomTemp, idle, timerEnd, ...sendable } = diff;
-    if (!remote && Object.keys(sendable).length) dispatch('ac', id, sendable, before);
+    const { roomTemp, idle, timerEnd, valve, window: open, ...sendable } = diff;
+    if (!remote && Object.keys(sendable).length) { hold(id, sendable); dispatch('ac', id, sendable, before); }
     return true;
   }
 
@@ -215,8 +253,12 @@ export function createStore(config, { timers = true } = {}) {
 
     /** What the panel may offer for this AC: modes, fan speeds, and the optional extras. */
     acFeatures(id) {
+      if (acCfg.get(id)?.type === 'radiator') return { modes: [], fans: [], sleep: false, eco: false, swing: false, radiator: true };
       return features[id] || { modes: AC_MODES, fans: AC_FANS, sleep: true, eco: true, swing: true };
     },
+
+    /** True for a radiator: it heats or is off, in half degrees. */
+    isRadiator(id) { return acCfg.get(id)?.type === 'radiator'; },
 
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
@@ -306,7 +348,7 @@ export function createStore(config, { timers = true } = {}) {
     applyRemote(update) {
       let any = false;
       for (const [id, patch] of Object.entries(update.lights || {})) any = writeLight(id, patch, { remote: true }) || any;
-      for (const [id, patch] of Object.entries(update.acs || {})) any = writeAC(id, patch, { remote: true }) || any;
+      for (const [id, patch] of Object.entries(update.acs || {})) any = writeAC(id, patch, { remote: true, device: true }) || any;
       for (const [id, f] of Object.entries(update.features || {})) {
         if (!state.acs[id] || JSON.stringify(features[id]) === JSON.stringify(f)) continue;
         features[id] = f;
@@ -352,6 +394,11 @@ export function createStore(config, { timers = true } = {}) {
       const step = a.on ? 0.2 : 0.1;
       const next = Math.abs(goal - a.roomTemp) <= step ? goal : a.roomTemp + Math.sign(goal - a.roomTemp) * step;
       if (next !== a.roomTemp) { a.roomTemp = Math.round(next * 10) / 10; any = true; }
+      // A simulated radiator's valve closes once the room is warm enough, like a real one.
+      if (cfg.type === 'radiator') {
+        const idle = a.on && a.roomTemp >= a.target;
+        if (idle !== a.idle) { a.idle = idle; any = true; }
+      }
     }
     if (any) { for (const fn of listeners) fn({ type: 'tick' }); persist(); }
   }, 3000);

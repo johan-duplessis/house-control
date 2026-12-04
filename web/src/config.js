@@ -180,7 +180,13 @@ export function normalize(raw) {
     need(roomIds.has(a.room), t('AC "{id}" refers to unknown room "{room}"', { id: a.id, room: a.room }));
     need(isPoint(a.pos), t('AC "{id}" needs "pos": [x, z]', { id: a.id }));
     need(WALLS.includes(a.wall), t('AC "{id}" needs "wall": one of {walls}', { id: a.id, walls: WALLS.join(', ') }));
-    return { ...a, name: a.name || a.id, y: a.y ?? 2.2, min: a.min ?? 16, max: a.max ?? 30, level: roomLevel.get(a.room) };
+    // A radiator (`"type": "radiator"`) sits low on its wall, heats only and steps in half degrees.
+    // Older apps ignore the type and show an AC.
+    if (a.type === 'radiator') {
+      return { ...a, name: a.name || a.id, y: a.y ?? 0.15, min: a.min ?? 5, max: a.max ?? 30, step: a.step ?? 0.5,
+        comfortTemp: a.comfortTemp ?? 20, ecoTemp: a.ecoTemp ?? 17, level: roomLevel.get(a.room) };
+    }
+    return { ...a, name: a.name || a.id, y: a.y ?? 2.2, min: a.min ?? 16, max: a.max ?? 30, step: 1, level: roomLevel.get(a.room) };
   });
 
   const scenes = (raw.scenes || []).map((s) => {

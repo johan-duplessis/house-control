@@ -32,6 +32,17 @@ function lightStatus(cfg, s) {
   return cfg.capabilities.includes('brightness') ? t('{percent}%', { percent: formatNumber(Math.round(s.brightness * 100)) }) : t('On');
 }
 
+/** A set-point as people read it: 20, 20.5. */
+const degrees = (v) => formatNumber(v, Number.isInteger(v) ? 0 : 1);
+
+/** What a radiator is doing right now, in a word or two. */
+function heatStatus(s) {
+  if (!s.on) return t('Off');
+  if (s.window) return t('Window open');
+  if (s.idle) return t('Idle');
+  return s.valve != null ? t('Heating · valve {percent}%', { percent: formatNumber(s.valve) }) : t('Heating');
+}
+
 function acTemperatureColor(target, cfg) {
   const f = clamp((target - cfg.min) / (cfg.max - cfg.min), 0, 1);
   return tmp.set('#1c4fc0').lerp(new THREE.Color('#8a3d12'), f).clone();
@@ -63,8 +74,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   const panel = h('section.panel',
     scenes, rooms,
     h('div.list-head', listTitle,
-      h('button.pill', { onclick: () => bulk(true) }, t('All on')),
-      h('button.pill', { onclick: () => bulk(false) }, t('All off'))),
+      // They switch lights: a room with only radiators has none to switch.
+      h('button.pill', { hidden: !config.lights.length, onclick: () => bulk(true) }, t('All on')),
+      h('button.pill', { hidden: !config.lights.length, onclick: () => bulk(false) }, t('All off'))),
     h('div.devices', grid));
   const sheet = h('section.sheet.hidden');
   sheet.inert = true;
@@ -245,11 +257,12 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const sub = h('div.tile-sub');
     const value = h('div.value');
     const bubble = h('div.bubble');
+    const radiator = store.isRadiator(cfg.id);
     const step = (d) => (e) => {
       e.stopPropagation();
       haptic('tick');
       const s = state.acs[cfg.id];
-      store.setAC(cfg.id, { on: true, target: s.target + d });
+      store.setAC(cfg.id, { on: true, target: s.target + d * (cfg.step || 1) });
     };
     const el = h('div.tile.ac', { role: 'button', tabindex: 0, 'aria-label': cfg.name, onclick: () => openSheet({ kind: 'ac', id: cfg.id }) },
       bubble,
@@ -268,10 +281,11 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         el.classList.toggle('on', s.on);
         el.classList.toggle('idle', s.on && s.idle);
         el.style.setProperty('--c', MODE_COLORS[s.mode]);
-        if (shownMode !== s.mode) { bubble.replaceChildren(icon(s.mode, 19)); shownMode = s.mode; }
-        value.textContent = `${s.target}°`;
+        const look = radiator ? 'radiator' : s.mode;
+        if (shownMode !== look) { bubble.replaceChildren(icon(look, 19)); shownMode = look; }
+        value.textContent = `${degrees(s.target)}°`;
         const left = store.timerLeft(cfg.id);
-        const status = !s.on ? t('Off') : s.idle ? t('Idle') : MODE_LABEL[s.mode];
+        const status = radiator ? heatStatus(s) : (!s.on ? t('Off') : s.idle ? t('Idle') : MODE_LABEL[s.mode]);
         // A running timer takes the room temperature's place: it is what matters until then.
         if (left) sub.replaceChildren(`${status} · `, icon('timer', 11, 2.4), formatDuration(left));
         else sub.textContent = `${status} · ${t('Room {temp}°', { temp: formatNumber(s.roomTemp, isPhone ? 0 : 1) })}`;
@@ -321,7 +335,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
   function openSheet(target) {
     ui.sheet = target;
-    sheetView = target.kind === 'ac' ? acSheet(target.id) : lightSheet(target.id);
+    sheetView = target.kind !== 'ac' ? lightSheet(target.id) : store.isRadiator(target.id) ? radiatorSheet(target.id) : acSheet(target.id);
     sheet.replaceChildren(...sheetView.nodes);
     sheet.scrollTop = 0;
     panel.classList.add('hidden');
@@ -522,6 +536,66 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
   }
 
+  // A radiator: a set-point in half degrees, Comfort and Eco one tap away, and what the valve
+  // reports (how far open, an open window it has noticed).
+  function radiatorSheet(id) {
+    const cfg = store.acCfg.get(id);
+    const s = () => state.acs[id];
+    const set = (patch) => store.setAC(id, patch);
+    const step = cfg.step || 0.5;
+    const sub = h('div.sheet-sub');
+    const powerBtn = h('button.round.power', { 'aria-label': t('Power'), onclick: () => { haptic('medium'); set({ on: !s().on }); } }, icon('power', 21, 2.2));
+    const big = bigNumber('°C');
+    const preset = (label, iconName, temp) => {
+      const el = h('button.toggle-chip', { onclick: () => { haptic('light'); set({ on: true, target: temp }); } },
+        icon(iconName, 17), t('{name} {temp}°', { name: label, temp: degrees(temp) }));
+      return { el, update() { const a = s(); el.classList.toggle('on', a.on && a.target === temp); } };
+    };
+    const comfort = preset(t('Comfort'), 'sun', cfg.comfortTemp);
+    const eco = preset(t('Eco'), 'leaf', cfg.ecoTemp);
+    const slider = createSlider({
+      min: cfg.min, max: cfg.max, step, value: s().target, gradient: TEMP_GRADIENT,
+      labels: [`${cfg.min}°`, `${cfg.max}°`],
+      onInput: (v) => set({ on: true, target: v }),
+    });
+    const info = (iconName, label) => {
+      const value = h('div.option-value');
+      const el = h('div.option.info', icon(iconName, 24, 1.6), h('div.option-label', label), value);
+      return { el, value };
+    };
+    const valve = info('valve', t('Valve'));
+    const win = info('window', t('Window'));
+    const room = info('thermo', t('Room'));
+    const options = h('div.options', { style: { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } }, valve.el, win.el, room.el);
+
+    return {
+      nodes: [
+        sheetHead(cfg.name, sub, powerBtn),
+        h('div.readout', big.el, h('div.chips', comfort.el, eco.el)),
+        h('div.slider-row',
+          h('button.round', { 'aria-label': t('Cooler'), onclick: () => { haptic('tick'); set({ on: true, target: s().target - step }); } }, icon('minus', 18, 2.2)),
+          slider.el,
+          h('button.round', { 'aria-label': t('Warmer'), onclick: () => { haptic('tick'); set({ on: true, target: s().target + step }); } }, icon('plus', 18, 2.2))),
+        options,
+      ],
+      update() {
+        const a = s();
+        const heating = a.on && !a.idle && !a.window;
+        powerBtn.classList.toggle('on', a.on);
+        sub.replaceChildren(icon('radiator', 14), h('b', heatStatus(a)),
+          h('span.live', { style: { background: heating ? MODE_COLORS.heat : 'rgba(255,255,255,.25)', boxShadow: heating ? `0 0 8px ${MODE_COLORS.heat}` : 'none' } }));
+        big.set(a.target, !a.on);
+        slider.set(a.target);
+        comfort.update();
+        eco.update();
+        valve.value.textContent = a.valve != null ? t('{percent}%', { percent: formatNumber(a.valve) }) : '—';
+        win.value.textContent = a.window ? t('Open') : t('Closed');
+        win.el.classList.toggle('active', a.window);
+        room.value.textContent = `${formatNumber(a.roomTemp, 1)}°`;
+      },
+    };
+  }
+
   function lightSheet(id) {
     const cfg = store.lightCfg.get(id);
     const s = () => state.lights[id];
@@ -601,7 +675,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     } else {
       const cfg = store.acCfg.get(hit.id);
       const s = state.acs[hit.id];
-      name = cfg.name; status = s.on ? t('{mode} {temp}°', { mode: s.idle ? t('Idle') : MODE_LABEL[s.mode], temp: s.target }) : t('Off'); on = s.on && !s.idle; color = MODE_COLORS[s.mode];
+      name = cfg.name; color = MODE_COLORS[s.mode];
+      if (store.isRadiator(hit.id)) { status = s.on ? `${heatStatus(s)} · ${degrees(s.target)}°` : t('Off'); on = s.on && !s.idle && !s.window; }
+      else { status = s.on ? t('{mode} {temp}°', { mode: s.idle ? t('Idle') : MODE_LABEL[s.mode], temp: s.target }) : t('Off'); on = s.on && !s.idle; }
     }
     tooltip.replaceChildren(h('i.dot'), name, h('span', status));
     tooltip.classList.toggle('on', on);
@@ -638,13 +714,17 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   function update() {
     const lights = Object.values(state.lights);
     const onCount = lights.filter((l) => l.on).length;
-    const acsOn = Object.values(state.acs).filter((a) => a.on);
-    const anyOn = onCount > 0 || acsOn.length > 0;
+    const acsOn = config.acs.filter((c) => !store.isRadiator(c.id)).map((c) => state.acs[c.id]).filter((a) => a.on);
+    const heating = config.acs.filter((c) => store.isRadiator(c.id) && state.acs[c.id].on).length;
+    const anyOn = onCount > 0 || acsOn.length > 0 || heating > 0;
 
-    homeSub.replaceChildren(
-      h('span.live', { style: anyOn ? {} : { background: 'rgba(255,255,255,.25)', boxShadow: 'none' } }),
-      ...richText(onCount ? tn(onCount, '**{n} of {total}** lights on', '**{n} of {total}** lights on', { total: lights.length }) : t('**No** lights on')),
-      acsOn.length ? ` · ${t('AC {temp}°', { temp: acsOn[0].target })}` : '');
+    // A home of radiators and no lamps says what its radiators do instead of "No lights on".
+    const radiators = config.acs.filter((c) => store.isRadiator(c.id)).length;
+    const parts = [];
+    if (lights.length || !radiators) parts.push(...richText(onCount ? tn(onCount, '**{n} of {total}** lights on', '**{n} of {total}** lights on', { total: lights.length }) : t('**No** lights on')));
+    if (acsOn.length) parts.push(`${parts.length ? ' · ' : ''}${t('AC {temp}°', { temp: acsOn[0].target })}`);
+    if (radiators) parts.push(`${parts.length ? ' · ' : ''}${t('{n} of {total} radiators on', { n: heating, total: radiators })}`);
+    homeSub.replaceChildren(h('span.live', { style: anyOn ? {} : { background: 'rgba(255,255,255,.25)', boxShadow: 'none' } }), ...parts);
     power.classList.toggle('on', anyOn);
 
     for (const [id, b] of sceneButtons) b.classList.toggle('active', store.sceneActive(id));
@@ -666,7 +746,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const scoped = config.lights.filter(inScope);
     const scopedOn = scoped.filter((l) => state.lights[l.id].on).length;
     listTitle.replaceChildren(h('b', ui.room === 'all' ? t('Whole home') : roomName.get(ui.room)),
-      ` · ${tn(scopedOn, '{n} of {total} on', '{n} of {total} on', { total: scoped.length })}`);
+      scoped.length ? ` · ${tn(scopedOn, '{n} of {total} on', '{n} of {total} on', { total: scoped.length })}` : '');
 
     for (const tile of tiles.values()) tile.update();
     sheetView?.update();

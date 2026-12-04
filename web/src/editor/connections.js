@@ -443,6 +443,16 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
           : t('Matched: an on/off switch');
       }
       if (device && kind === 'ac' && device.min != null) { item.min = Math.round(device.min); item.max = Math.round(device.max); }
+      // A heat-only climate entity is a radiator valve: show it as a radiator, low on the wall.
+      if (device && kind === 'ac') {
+        if (device.radiator) {
+          if (item.type !== 'radiator') { item.type = 'radiator'; item.y = 0.15; }
+          if (device.onMode) item.onMode = device.onMode;
+          note = t('Matched: a radiator');
+        } else if (item.type === 'radiator') {
+          delete item.type; delete item.onMode; item.y = 2.2;
+        }
+      }
       changed(note);
     });
     const device = find(current);

@@ -1351,16 +1351,26 @@ export async function bootEditor(root) {
         h('p.note', t('Leave all three off for a lamp on a plain smart plug: it is then a simple on/off switch.'))),
       links.deviceSection(item, 'light', linkHooks));
     } else if (kind === 'ac') {
+      const radiator = item.type === 'radiator';
       head(item.name || item.id, t('id: {id}', { id: item.id }));
-      nodes.push(section(t('Air conditioner'),
+      nodes.push(section(radiator ? t('Radiator') : t('Air conditioner'),
         bind(t('Name'), text(), prop(item, 'name', '')),
+        bind(t('Type'), choice([['ac', t('Air conditioner')], ['radiator', t('Radiator')]]), {
+          get: () => (item.type === 'radiator' ? 'radiator' : 'ac'),
+          set: (v) => {
+            if (v === 'radiator') { item.type = 'radiator'; item.y = 0.15; } else { delete item.type; delete item.onMode; item.y = 2.2; }
+          },
+          event: 'change',
+        }),
         row(bind(t('Room'), choice(doc.rooms.map((r) => [r.id, r.name || r.id])), { ...prop(item, 'room'), event: 'change' }),
-          bind(t('Mounted on wall'), choice(labelled(WALLS, WALL_LABEL)), { ...prop(item, 'wall', 'north'), event: 'change' }))),
+          bind(t('Mounted on wall'), choice(labelled(WALLS, WALL_LABEL)), { ...prop(item, 'wall', 'north'), event: 'change' })),
+        radiator ? row(bind(t('Comfort °C'), number(0.5), { ...prop(item, 'comfortTemp', 20), parse: parseNum }),
+          bind(t('Eco °C'), number(0.5), { ...prop(item, 'ecoTemp', 17), parse: parseNum })) : null),
       section(t('Position, m'),
         row(bind('X', number(), { ...at(item, 'pos', 0), parse: parseNum }), bind('Z', number(), { ...at(item, 'pos', 1), parse: parseNum })),
-        row(bind(t('Height'), number(), { ...prop(item, 'y', 2.2), parse: parseNum }),
+        row(bind(t('Height'), number(), { ...prop(item, 'y', radiator ? 0.15 : 2.2), parse: parseNum }),
           bind(t('Min / max °C'), text(), {
-            get: () => `${item.min ?? 16}-${item.max ?? 30}`,
+            get: () => `${item.min ?? (radiator ? 5 : 16)}-${item.max ?? 30}`,
             set: ([a, b]) => { item.min = a; item.max = b; },
             parse: (v) => { const m = /^(\d+)\s*-\s*(\d+)$/.exec(v.trim()); return m && +m[1] < +m[2] ? [+m[1], +m[2]] : undefined; },
           })),
