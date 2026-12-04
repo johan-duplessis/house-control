@@ -6,18 +6,30 @@
 // Anywhere else (Docker on a PC, `node server.mjs`): set HA_URL and HA_TOKEN (a long-lived
 // access token), and keep the port on your own network: whoever reaches it controls the devices.
 import http from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile, rename, mkdir, stat } from 'node:fs/promises';
 import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const supervised = Boolean(process.env.SUPERVISOR_TOKEN);
+
+// The base image's s6 init starts this with a clean environment and keeps the container's own
+// variables (SUPERVISOR_TOKEN among them) in this folder. Without reading it the add-on believed
+// it ran outside Home Assistant: no devices, and the plan saved inside the image, lost on update.
+function containerEnv(name) {
+  if (process.env[name]) return process.env[name];
+  try { return readFileSync(join('/run/s6/container_environment', name), 'utf8').trim(); } catch { return ''; }
+}
+
+const SUPERVISOR_TOKEN = containerEnv('SUPERVISOR_TOKEN');
+const supervised = Boolean(SUPERVISOR_TOKEN);
 const HA_URL = supervised ? 'http://supervisor/core' : String(process.env.HA_URL || '').replace(/\/+$/, '');
-const HA_TOKEN = supervised ? process.env.SUPERVISOR_TOKEN : process.env.HA_TOKEN || '';
+const HA_TOKEN = supervised ? SUPERVISOR_TOKEN : process.env.HA_TOKEN || '';
 const PORT = Number(process.env.PORT) || 8099;
 const HOST = process.env.HOST || '0.0.0.0';
 const WWW = process.env.WWW_DIR || join(here, 'www');
-const DATA = process.env.DATA_DIR || (supervised ? '/data' : join(here, 'data'));
+// An add-on's /data survives updates and is in its backups: use it whenever it is there.
+const DATA = process.env.DATA_DIR || (supervised || existsSync('/data') ? '/data' : join(here, 'data'));
 const PLAN = join(DATA, 'plan.json');
 
 // The only services the panel calls, so the page cannot be used to run anything else.
@@ -259,5 +271,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  log(`House Control on port ${PORT}${supervised ? ' (Home Assistant add-on, through Ingress)' : HA_URL ? ` → ${HA_URL}` : ' (no Home Assistant configured)'}`);
+  log(`House Control on port ${PORT}${supervised ? ' (Home Assistant add-on, through Ingress)' : HA_URL ? ` → ${HA_URL}` : ' (no Home Assistant configured)'}, plan in ${PLAN}`);
 });
